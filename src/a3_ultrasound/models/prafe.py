@@ -130,6 +130,31 @@ def _overlap(x: Tensor, rf_mask: Tensor, positions: Tensor, target: Tensor,
     return score.masked_fill(~available, 0).transpose(-2, -1), available.transpose(-2, -1)
 
 
+def validate_anchors(batch: InterfaceBatch, anchor_samples: Tensor) -> Tensor:
+    interface = batch.interface_mask
+    if torch.any((interface.sum(-1) < 2) | (interface.sum(-1) > 3)):
+        raise ValueError("PRAFE engineering uses two or three real interfaces.")
+    if anchor_samples.shape != interface.shape or not torch.isfinite(anchor_samples[interface]).all():
+        raise ValueError("Provide a finite native sample anchor for every valid interface.")
+    anchor = anchor_samples.double().masked_fill(~interface, 0)
+    nominal = batch.interface_meta[..., 1] * batch.length_mask.sum(-1)[:, None]
+    if not torch.allclose(anchor[interface], nominal[interface].double(), rtol=0, atol=1e-3):
+        raise ValueError("Structural Query and native anchors disagree.")
+    return anchor
+
+
+def rf_window(batch: InterfaceBatch, anchor: Tensor):
+    """Read the signed RF on the target window's native sample grid."""
+    raw = batch.x_raw if batch.x_raw.ndim == 2 else batch.x_raw.squeeze(1)
+    if raw.ndim != 2:
+        raise ValueError("PRAFE requires single-channel signed RF.")
+    positions = (anchor - HALF_WIDTH).ceil().long()[..., None] + torch.arange(WINDOW_SIZE, device=raw.device)
+    relative = positions - anchor[..., None]
+    inside = batch.interface_mask[..., None] & (relative >= -HALF_WIDTH) & (relative <= HALF_WIDTH)
+    values, valid = _gather_waveform(raw, batch.length_mask, positions)
+    return raw, positions, inside, values, valid & inside, _segments(relative)
+
+
 class PrafeModel(nn.Module):
     """Opt-in PRAFE CPU/engineering model. The factory owns the frontend."""
 
@@ -182,19 +207,7 @@ class PrafeModel(nn.Module):
     def forward(self, batch: InterfaceBatch, anchor_samples: Tensor,
                 overlap: OverlapGeometry | None = None, *, mask_only: bool = False) -> PrafeOutput:
         interface = batch.interface_mask
-        if torch.any((interface.sum(-1) < 2) | (interface.sum(-1) > 3)):
-            raise ValueError("PRAFE engineering uses two or three real interfaces.")
-        if anchor_samples.shape != interface.shape or not torch.isfinite(anchor_samples[interface]).all():
-            raise ValueError("Provide a finite native sample anchor for every valid interface.")
-        anchor = anchor_samples.double().masked_fill(~interface, 0)
-        lengths = batch.length_mask.sum(-1)
-        nominal = batch.interface_meta[..., 1] * lengths[:, None]
-        if not torch.allclose(anchor[interface], nominal[interface].double(), rtol=0, atol=1e-3):
-            raise ValueError("Structural Query and native anchors disagree.")
-        raw = batch.x_raw if batch.x_raw.ndim == 2 else batch.x_raw.squeeze(1)
-        if raw.ndim != 2:
-            raise ValueError("PRAFE requires single-channel signed RF.")
-
+        anchor = validate_anchors(batch, anchor_samples)
         encoded = self.frontend.encode(batch)
         token = encoded.local_readout.token
         if self.arm == "global":
@@ -202,6 +215,7 @@ class PrafeModel(nn.Module):
             logits = self.head(token).masked_fill(~interface, 0)
             return PrafeOutput(logits, token, empty, empty, empty.bool())
 
+        raw, positions, inside, values, raw_valid, bins = rf_window(batch, anchor)
         features, centers, feature_mask = (encoded.backbone.features, encoded.backbone.feature_centers,
                                           encoded.backbone.feature_mask)
         expected = torch.arange(features.shape[1], device=raw.device).expand_as(feature_mask)
@@ -209,16 +223,10 @@ class PrafeModel(nn.Module):
         if features.shape[1] > raw.shape[-1] or torch.any((centers != expected) & feature_mask):
             raise ValueError("PRAFE v1.9 requires sample-aligned stride-one features.")
 
-        positions = (anchor - HALF_WIDTH).ceil().long()[..., None] + torch.arange(WINDOW_SIZE, device=raw.device)
-        relative = positions - anchor[..., None]
-        inside = interface[..., None] & (relative >= -HALF_WIDTH) & (relative <= HALF_WIDTH)
-        values, raw_valid = _gather_waveform(raw, batch.length_mask, positions)
-        raw_valid &= inside
         idx = positions.clamp(0, features.shape[1] - 1)
         batch_idx = torch.arange(raw.shape[0], device=raw.device)[:, None, None]
         feature_valid = inside & (positions >= 0) & (positions < features.shape[1]) & feature_mask[batch_idx, idx]
         local = self.projection(features[batch_idx, idx])
-        bins = _segments(relative)
         raw_stats, raw_flags = _pool(values[..., None], raw_valid[..., None], bins)
         t_stats, t_flags = _pool(local, feature_valid[..., None], bins)
         gain = self._gain(local, feature_valid, anchor, interface)

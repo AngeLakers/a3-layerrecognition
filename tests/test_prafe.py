@@ -119,7 +119,9 @@ def test_joint_and_t1_share_single_reference_gain(inputs):
     torch.testing.assert_close(a[:, :2], b[:, :2])
 
 
-def test_development_writer_with_synthetic_panels(inputs, tmp_path, monkeypatch):
+@pytest.mark.parametrize("o1_mode", ["off", "score", "mask-only"])
+def test_development_writer_with_synthetic_panels(inputs, tmp_path, monkeypatch, o1_mode):
+    from a3_ultrasound.prafe_o1 import O1Manifest
     from a3_ultrasound import prafe_run
 
     config, (batch, anchors) = inputs
@@ -133,6 +135,7 @@ def test_development_writer_with_synthetic_panels(inputs, tmp_path, monkeypatch)
         }
         evaluation_weights = np.array([3.0, 0.5])
         validation_sampling = {"policy": "synthetic"}
+        config = {"timebase_calibration_sha256": "synthetic-timebase"}
 
         def batches(self, size, device, generator=None):
             assert generator is None
@@ -153,12 +156,64 @@ def test_development_writer_with_synthetic_panels(inputs, tmp_path, monkeypatch)
     monkeypatch.setattr(prafe_run, "use_epoch", lambda *args, **kw: "toy-epoch")
     config["optimization"]["epochs"] = 1
     output = tmp_path / "toy-run"
-    result = prafe_run.run_development(config, frozen, "F1", output, "t1", "cpu")
+    kwargs = {}
+    if o1_mode != "off":
+        slot = dict(path_id="synthetic-path", reference_id="synthetic-first-echo",
+                    arrival=285.25, reference_center=100, target_start=275, target_end=295,
+                    reference_start=90, reference_end=110, support_source="synthetic")
+        manifest = dict(version="a3-prafe-o1-geometry-v1", fold="F1", purpose="diagnostic",
+                        source_timebase_sha256="synthetic-timebase",
+                        slots=1, settings_source="synthetic", settings=dict(
+                            width=3, minimum_pairs=2, noise_scale=0.02), boards={
+                            "toy-a": dict(targets=[[None], [slot]], missing_reason="not supplied"),
+                            "toy-b": dict(targets=[[None], [None], [None]], missing_reason="not supplied"),
+                        })
+        manifest_path = tmp_path / "o1.json"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        o1 = O1Manifest(manifest_path)
+        with pytest.raises(ValueError, match="different fold"):
+            o1.bind("F2", panel)
+        monkeypatch.setitem(panel.config, "timebase_calibration_sha256", "other-timebase")
+        with pytest.raises(ValueError, match="loaded RF timebase"):
+            o1.bind("F1", panel)
+        monkeypatch.setitem(panel.config, "timebase_calibration_sha256", "synthetic-timebase")
+        with pytest.raises(ValueError, match="requires reviewed geometry"):
+            prafe_run.run_development(config, frozen, "F1", output, "t1", "cpu", o1=o1)
+        monkeypatch.setattr(prafe_run, "load_panels", lambda *_: (
+            {"epoch_selection_root": "synthetic", "validation_manifest_sha256": "toy-val"},
+            {"fold": "F1"}, "toy-signature", panel, panel))
+        audit = tmp_path / "audit"
+        prafe_run.run_o1_audit(config, frozen, "F1", audit, "cpu", o1)
+        coverage = read_json(audit / "O1_AUDIT.json")["panels"]["validation"]["support"]
+        assert coverage[0]["supported_records"] == 0
+        assert coverage[1]["supported_records"] == 1
+        assert coverage[1]["supported_centers"] == 20
+        bad_meta = batch.interface_meta.clone()
+        bad_meta[0, 1, 1] += 0.01
+        with monkeypatch.context() as inconsistent:
+            inconsistent.setattr(panel, "batches", lambda *_: [
+                (replace(batch, interface_meta=bad_meta), torch.tensor([0, 1]))
+            ])
+            with pytest.raises(ValueError, match="Structural Query and native anchors disagree"):
+                prafe_run.run_o1_audit(config, frozen, "F1", tmp_path / "invalid", "cpu", o1)
+        manifest["purpose"] = "reviewed"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        reviewed = O1Manifest(manifest_path)
+        assert reviewed.sha256 != o1.sha256
+        kwargs = dict(o1=reviewed, mask_only=o1_mode == "mask-only")
+    result = prafe_run.run_development(config, frozen, "F1", output, "t1", "cpu", **kwargs)
     assert result["validation_records"] == 2
     rows = [json.loads(line) for line in (output / "VALIDATION.jsonl").read_text().splitlines()]
     assert [row["sample_weight"] for row in rows] == [3.0, 0.5]
     assert rows[0]["label_mask"] == [True, True, False]
     assert [row["sample_id"] for row in rows] == ["toy-point-0", "toy-point-1"]
+    assert read_json(output / "RESOLVED.json")["o1_mode"] == o1_mode
+    if o1_mode != "off":
+        checkpoint = torch.load(output / "FINAL.pt", weights_only=True)
+        assert checkpoint["o1_mode"] == o1_mode
+        assert checkpoint["o1_manifest_sha256"] == reviewed.sha256
+        assert rows[0]["o1_support"][1] == [[False], [True], [False]]
+        assert rows[1]["o1_support"][1] == [[False], [False], [False]]
     assert (output / "FINAL.pt").is_file()
     assert (output / "EPOCHS.jsonl").is_file()
 
