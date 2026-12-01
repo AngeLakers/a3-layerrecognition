@@ -7,11 +7,14 @@ import numpy as np
 import pytest
 import torch
 
-from a3_ultrasound.models.prafe import OverlapGeometry, OverlapSettings, prafe_loss
+from a3_ultrasound.models.prafe import (
+    EnergySettings, OverlapGeometry, OverlapSettings, energy_statistics, prafe_loss, rf_window,
+)
 from a3_ultrasound.prafe_run import model_for, read_json, setup, smoke_batch
 
 
 CONFIG = Path(__file__).resolve().parents[1] / "configs/experiment/prafe_v19_dev16.json"
+ENERGY_CONFIG = CONFIG.with_name("prafe_v19_energy20.json")
 
 
 @pytest.fixture
@@ -233,3 +236,109 @@ def test_partially_overlapping_o_slots_keep_each_support(inputs):
     with torch.no_grad():
         result = model(batch, anchors, relation)
     assert result.support[0, 0, 1, 2:].tolist() == [True, True]
+
+
+def test_energy_masks_and_exact_power_statistics(inputs):
+    _, (batch, anchors) = inputs
+    _, _, _, waveform, valid, bins = rf_window(batch, anchors)
+    values = torch.zeros_like(waveform)
+    values[1, 1] = 4
+    values[1, 2] = 8
+    valid[0, 0] = False
+    valid[0, 0, 4:6] = True  # Two points cannot support a three-point relation.
+    valid[1, 2, :60] = False
+    stats, reference, support = energy_statistics(values, valid, bins, EnergySettings(5, 3, 0.5))
+    assert not support[0].any() and not support[1, 0].any()
+    assert support[1, 1, :, 0].all() and not support[1, 1, :, 1].any()
+    assert not support[1, 2, 0].any() and support[1, 2, 1:].all()
+    torch.testing.assert_close(reference[1, 2, 1], torch.tensor([0.25, 16.25]).log())
+    torch.testing.assert_close(stats[1, 2, 1], torch.full((2, 3), 64.25).log())
+    assert torch.count_nonzero(stats[~support]) == 0
+
+
+def test_te_a_and_energy_stats_share_information_and_o_support(inputs):
+    config, (batch, anchors) = inputs
+    kwargs = dict(energy_settings=EnergySettings(9, 5, 0.02),
+                  overlap_slots=1, overlap_settings=OverlapSettings(5, 3, 0.02))
+    ordinary = model_for(config["model"], "energy-stats", **kwargs).eval()
+    relative = model_for(config["model"], "te-a", **kwargs).eval()
+    relation = geometry(anchors, 1)
+    with torch.no_grad():
+        relative.load_state_dict(ordinary.state_dict())
+        # Transform the first layer so the two coordinates give the same initial function.
+        weights = relative.head.network[0].weight[:, -30:].reshape(-1, 6, 5)
+        weights[..., 3] += weights[..., :3].sum(-1)
+        a = ordinary(batch, anchors, relation)
+        b = relative(batch, anchors, relation)
+        assert ordinary.head.network[0].in_features == relative.head.network[0].in_features == 329
+        assert torch.equal(a.support, b.support) and torch.equal(a.energy_support, b.energy_support)
+        torch.testing.assert_close(a.logits, b.logits, atol=2e-6, rtol=1e-5)
+        masked_o = relative(batch, anchors, relation, mask_only=True)
+        assert torch.equal(b.energy_support, masked_o.energy_support)
+        torch.testing.assert_close(b.local_token[..., -30:], masked_o.local_token[..., -30:])
+        r = b.local_token[..., -30:].reshape(2, 3, 3, 2, 5)
+        q = a.local_token[..., -30:].reshape_as(r)
+        torch.testing.assert_close(r[..., :3] + r[..., 3:4], q[..., :3])
+
+
+def test_epoch_checkpoint_can_resume_with_same_optimizer_and_rng(inputs, tmp_path, monkeypatch):
+    from a3_ultrasound import prafe_run
+    from a3_ultrasound.models.prafe import PrafeOutput
+
+    config, (batch, _) = inputs
+    config["optimization"]["epochs"] = 6
+
+    class ToyPanel:
+        evaluation_weights = np.ones(2)
+        validation_sampling = {"policy": "synthetic"}
+
+        def __len__(self):
+            return 2
+
+        def batches(self, _size, _device):
+            yield batch, [0, 1]
+
+        def identity(self, index):
+            return f"toy-{index}", "toy-board"
+
+    class ToyModel(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.head = torch.nn.Sequential(torch.nn.Dropout(), torch.nn.Linear(1, 1))
+
+    def predict(model, batch, *_):
+        logits = model.head(batch.interface_meta[..., :1]).squeeze(-1)
+        return PrafeOutput(logits, logits, logits, logits, logits.bool())
+
+    panel = ToyPanel()
+    frozen = tmp_path / "frozen.json"
+    frozen.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(prafe_run, "load_panels", lambda *_: (
+        {"epoch_selection_root": "synthetic"}, {"fold": "F1"}, "toy-signature", panel, panel))
+    monkeypatch.setattr(prafe_run, "use_epoch", lambda *a, **k: "toy-epoch")
+    monkeypatch.setattr(prafe_run, "model_for", lambda *a, **k: ToyModel())
+    monkeypatch.setattr(prafe_run, "predict", predict)
+    complete, restored = tmp_path / "complete", tmp_path / "restored"
+    prafe_run.run_development(config, frozen, "F1", complete, "local", "cpu")
+    resume = complete / "EPOCH_05.pt"
+    prafe_run.run_development(config, frozen, "F1", restored, "local", "cpu", resume=resume)
+    assert (complete / "VALIDATION.jsonl").read_bytes() == (restored / "VALIDATION.jsonl").read_bytes()
+    assert read_json(restored / "RESOLVED.json")["start_epoch"] == 6
+    with pytest.raises(ValueError, match="differs from the cell contract"):
+        prafe_run.run_development(config, frozen, "F2", tmp_path / "wrong", "local", "cpu", resume=resume)
+    monkeypatch.setattr(prafe_run, "execution_identity", lambda _: {"torch": "other-build"})
+    with pytest.raises(ValueError, match="differs from the cell contract"):
+        prafe_run.run_development(config, frozen, "F1", tmp_path / "wrong-build", "local", "cpu", resume=resume)
+
+
+@pytest.mark.parametrize("changed", [{"epochs": 0}, {"epochs": 15}, {"batch_size": 32}])
+def test_energy20_rejects_unregistered_training_budget(changed, tmp_path):
+    from a3_ultrasound import prafe_run
+
+    config = read_json(ENERGY_CONFIG)
+    config["optimization"].update(changed)
+    with pytest.raises(ValueError, match="epochs|budget"):
+        prafe_run.check_epochs(None, {}, config, None)
+    with pytest.raises(ValueError, match="epochs|budget"):
+        prafe_run.run_development(config, tmp_path / "missing", "F1", tmp_path / "out", "local", "cpu")
+    assert not (tmp_path / "out").exists()

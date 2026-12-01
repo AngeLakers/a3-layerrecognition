@@ -7,7 +7,7 @@ A3 从单条超声 RF 波形及已知的界面位置推断各界面状态，输�
 
 ## V1.9 PRAFE 开发候选
 
-[训练与验收计划](docs/PRAFE_V19_TRAINING_PLAN.md) · [版本配置](configs/experiment/prafe_v19_dev16.json)
+[训练与验收计划](docs/PRAFE_V19_TRAINING_PLAN.md) · [T-Energy 20 轮开发配置](configs/experiment/prafe_v19_energy20.json) · [历史 15 轮配置](configs/experiment/prafe_v19_dev16.json)
 
 ## 本地验证
 

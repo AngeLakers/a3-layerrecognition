@@ -18,7 +18,10 @@ HALF_WIDTH = 80
 WINDOW_SIZE = 2 * HALF_WIDTH + 1
 LOCAL_CHANNELS = 16
 GLOBAL_WIDTH = 128
-ARMS = ("global", "local", "joint", "metadata", "t1")
+ENERGY_ARMS = ("energy-stats", "te-a")
+ARMS = ("global", "local", "joint", "metadata", "t1", *ENERGY_ARMS)
+ENERGY_SLOTS = 2
+ENERGY_WIDTH = 3 * ENERGY_SLOTS * 5
 
 
 @dataclass(frozen=True)
@@ -54,12 +57,30 @@ class OverlapSettings:
 
 
 @dataclass(frozen=True)
+class EnergySettings:
+    width: int
+    minimum_pairs: int
+    noise_scale: float
+
+    def __post_init__(self):
+        if type(self.width) is not int or self.width not in range(1, WINDOW_SIZE + 1, 2):
+            raise ValueError("T-Energy requires an odd width within the target window.")
+        if type(self.minimum_pairs) is not int or not 1 <= self.minimum_pairs <= self.width:
+            raise ValueError("T-Energy support must fit the target neighborhood.")
+        if (type(self.noise_scale) not in (int, float)
+                or not math.sqrt(torch.finfo(torch.float32).tiny) <= self.noise_scale
+                <= math.sqrt(torch.finfo(torch.float32).max)):
+            raise ValueError("T-Energy requires a positive noise scale whose square fits in float32.")
+
+
+@dataclass(frozen=True)
 class PrafeOutput:
     logits: Tensor
     global_token: Tensor
     local_token: Tensor
     gains: Tensor
     support: Tensor
+    energy_support: Tensor | None = None
 
 
 def _segments(relative: Tensor) -> Tensor:
@@ -155,23 +176,59 @@ def rf_window(batch: InterfaceBatch, anchor: Tensor):
     return raw, positions, inside, values, valid & inside, _segments(relative)
 
 
+def energy_statistics(values: Tensor, valid: Tensor, bins: Tensor, options: EnergySettings):
+    """Return ordinary log-energy statistics, with slot j assigned to interface j."""
+    power = values.float().masked_fill(~valid, 0).square()
+    refs = valid.sum(-1)
+    noise = options.noise_scale ** 2
+    log_q2 = (power.sum(-1) / refs.clamp_min(1) + noise).log()
+
+    def neighborhood_sum(x: Tensor) -> Tensor:
+        return (F.avg_pool1d(x.flatten(0, 1).unsqueeze(1), options.width, stride=1,
+                             padding=options.width // 2).reshape_as(x) * options.width)
+
+    count = neighborhood_sum(valid.float()).round()
+    log_p = (neighborhood_sum(power) / count.clamp_min(1) + noise).log()
+    positions = valid & (count >= options.minimum_pairs)
+    target_stats, target_has = _pool(log_p[..., None], positions[..., None], bins)
+
+    j = torch.arange(ENERGY_SLOTS, device=values.device)
+    k = torch.arange(values.shape[1], device=values.device)
+    upstream = (k[:, None] > j) & (refs[:, None, :ENERGY_SLOTS] >= options.minimum_pairs)
+    support = target_has & upstream[:, :, None, :]
+    stats = target_stats.expand(*support.shape, 3).masked_fill(~support[..., None], 0)
+    reference = log_q2[:, None, None, :ENERGY_SLOTS].expand_as(support).masked_fill(~support, 0)
+    return stats, reference, support
+
+
+def energy_features(stats: Tensor, reference: Tensor, support: Tensor, *, relative: bool) -> Tensor:
+    """Concatenate the same measurements in absolute or relative coordinates."""
+    if relative:
+        stats = stats - reference[..., None]
+    return torch.cat((stats, reference[..., None], support[..., None].to(stats.dtype)), dim=-1)
+
+
 class PrafeModel(nn.Module):
     """Opt-in PRAFE CPU/engineering model. The factory owns the frontend."""
 
     def __init__(self, frontend: A3PCCModel, *, arm: str = "t1", overlap_slots: int = 0,
-                 overlap_settings: OverlapSettings | None = None):
+                 overlap_settings: OverlapSettings | None = None, energy_settings: EnergySettings | None = None):
         super().__init__()
         if arm not in ARMS or type(overlap_slots) is not int or overlap_slots not in (0, 1, 2):
             raise ValueError("Unregistered PRAFE arm or O slot count.")
         if bool(overlap_slots) != (overlap_settings is not None) or (arm == "global" and overlap_slots):
             raise ValueError("O slots require explicit options and a local readout.")
+        if (arm in ENERGY_ARMS) != (energy_settings is not None):
+            raise ValueError("Energy arms require explicit RF energy settings.")
         if frontend.readout_scope != "full_waveform" or frontend.backbone_adapter.output_dim != GLOBAL_WIDTH:
             raise ValueError("PRAFE requires the 128-channel full-waveform frontend.")
         self.frontend = frontend
         self.arm = arm
         self.overlap_slots = overlap_slots
         self.overlap_settings = overlap_settings
-        self.local_width = 159 + 12 * overlap_slots if arm != "global" else 0
+        self.energy_settings = energy_settings
+        self.local_width = (159 + 12 * overlap_slots + (ENERGY_WIDTH if energy_settings else 0)
+                            if arm != "global" else 0)
         self.head = LocalBaseScorer(GLOBAL_WIDTH + self.local_width, hidden_dim=32)
         if arm != "global":
             self.projection = nn.Linear(GLOBAL_WIDTH, LOCAL_CHANNELS, bias=False)
@@ -255,8 +312,13 @@ class PrafeModel(nn.Module):
         flags = torch.cat((raw_flags, t_flags[..., :1], o_flags), dim=-1)
         stats = torch.cat((raw_stats.flatten(-2), t_stats.flatten(-2), o_stats.flatten(-2)), dim=-1)
         local_token = torch.cat((stats, flags.to(stats.dtype)), dim=-1).flatten(-2)
+        energy_support = None
+        if self.energy_settings is not None:
+            energy, reference, energy_support = energy_statistics(values, raw_valid, bins, self.energy_settings)
+            features = energy_features(energy, reference, energy_support, relative=self.arm == "te-a")
+            local_token = torch.cat((local_token, features.flatten(-3)), dim=-1)
         logits = self.head(torch.cat((token, local_token), dim=-1)).masked_fill(~interface, 0)
-        return PrafeOutput(logits, token, local_token, gain, flags)
+        return PrafeOutput(logits, token, local_token, gain, flags, energy_support)
 
 
 def supervision_mask(batch: InterfaceBatch) -> Tensor:
