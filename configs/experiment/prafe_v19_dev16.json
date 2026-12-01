@@ -1,0 +1,33 @@
+{
+  "version": "a3-v1.9-prafe-dev16",
+  "overlap_slots": 0,
+  "seed": 23,
+  "model": {
+    "architecture_version": "a3-v1.8",
+    "backbone": "resnet1d",
+    "backbone_stage": "final_pre_pool",
+    "backbone_norm": "group8",
+    "canonical_per_trace": false,
+    "query_view": "position2",
+    "head_type": "local_independent",
+    "query_dim": 64,
+    "attention_dim": 64,
+    "token_dim": 128,
+    "common_feature_dim": 128,
+    "max_interfaces": 6,
+    "local_base_type": "mlp",
+    "local_base_hidden_dim": 32,
+    "readout_scope": "full_waveform",
+    "relative_time_attention": true,
+    "local_prior_sigma_samples": 40,
+    "local_prior_strength": 0.5,
+    "relative_time_scale": "fixed80"
+  },
+  "optimization": {
+    "epochs": 15,
+    "batch_size": 16,
+    "evaluation_batch_size": 32,
+    "learning_rate": 0.001,
+    "weight_decay": 0
+  }
+}

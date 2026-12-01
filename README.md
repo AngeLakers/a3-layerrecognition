@@ -5,6 +5,10 @@ A3 从单条超声 RF 波形及已知的界面位置推断各界面状态，输�
 - 查阅 v1.8 的输入、读头、配置和源码入口。[v1.8 实现说明](docs/V18_IMPLEMENTATION.md)
 - 按版本查看当时的设计动机、实现变化和原始记录。[版本历史](HISTORY.md)
 
+## V1.9 PRAFE 开发候选
+
+[训练与验收计划](docs/PRAFE_V19_TRAINING_PLAN.md) · [版本配置](configs/experiment/prafe_v19_dev16.json)
+
 ## 本地验证
 
 在仓库根目录使用 Python 3.11 或更高版本及项目依赖。下面运行 v1.8 的合成用例，输出目录应为新目录。[依赖清单](pyproject.toml)

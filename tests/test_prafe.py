@@ -1,0 +1,180 @@
+from dataclasses import replace
+from pathlib import Path
+
+import json
+
+import numpy as np
+import pytest
+import torch
+
+from a3_ultrasound.models.prafe import OverlapGeometry, OverlapSettings, prafe_loss
+from a3_ultrasound.prafe_run import model_for, read_json, setup, smoke_batch
+
+
+CONFIG = Path(__file__).resolve().parents[1] / "configs/experiment/prafe_v19_dev16.json"
+
+
+@pytest.fixture
+def inputs():
+    setup(23)
+    return read_json(CONFIG), smoke_batch()
+
+
+def geometry(anchors, m):
+    shape = (*anchors.shape, m)
+    low = (anchors[..., None] - 80).expand(shape)
+    high = (anchors[..., None] + 80).expand(shape)
+    return OverlapGeometry(torch.zeros(shape), low, high, low, high, torch.ones(shape, dtype=torch.bool))
+
+
+def test_real_frontend_token_and_bce_gradients(inputs):
+    config, (batch, anchors) = inputs
+    model = model_for(config["model"], "t1")
+    with torch.no_grad():
+        original = model.frontend.encode(batch).local_readout.token
+    out = model(batch, anchors)
+    torch.testing.assert_close(out.global_token, original)
+    assert out.local_token.shape == (2, 3, 159)
+    assert model.head.network[0].weight.numel() == 9184
+    assert int(torch.count_nonzero(out.local_token[0, 2])) == 0
+    assert torch.equal(out.gains, torch.ones_like(out.gains))
+    loss = prafe_loss(out, batch)
+    loss.backward()
+    assert model.projection.weight.grad.abs().sum() > 0
+    assert model.gate.weight.grad.abs().sum() > 0
+    assert prafe_loss(out, replace(batch, label_mask=torch.zeros_like(batch.interface_mask))) is None
+    with torch.no_grad():
+        relabeled = model(replace(batch, y=1 - batch.y), anchors)
+    torch.testing.assert_close(out.logits, relabeled.logits)
+
+
+def test_gate_bound_and_metadata_shape(inputs):
+    config, (batch, anchors) = inputs
+    for arm in ("joint", "metadata", "t1"):
+        model = model_for(config["model"], arm)
+        assert sum(p.numel() for p in model.gate.parameters()) == 304
+        model.gate.bias.data.fill_(-100)
+        with torch.no_grad():
+            out = model(batch, anchors)
+        assert torch.all(out.gains >= 0.5)
+        assert torch.all(out.gains <= 2)
+        torch.testing.assert_close(out.gains[:, 0], torch.ones_like(out.gains[:, 0]))
+        torch.testing.assert_close(out.gains[1, 2], torch.full_like(out.gains[1, 2], 0.5))
+        assert not out.support[0, 2].any()
+
+
+@pytest.mark.parametrize("m,width", [(1, 299), (2, 311)])
+def test_o_slot_duplicate_zeros_and_geometry(inputs, m, width):
+    config, (batch, anchors) = inputs
+    model = model_for(config["model"], "local", overlap_slots=m,
+                      overlap_settings=OverlapSettings(5, 3, 0.02))
+    relation = geometry(anchors, m)
+    with torch.no_grad():
+        nominal = model(batch, anchors, relation)
+        only_mask = model(batch, anchors, relation, mask_only=True)
+        empty = model(batch, anchors, replace(relation, eligible=torch.zeros_like(relation.eligible)))
+        real_zero = model(replace(batch, x_raw=torch.zeros_like(batch.x_raw)), anchors, relation)
+        outside = model(batch, anchors, replace(relation, shift=relation.shift + 999))
+    assert model.head.network[0].in_features == width
+    with pytest.raises(ValueError, match="explicit O geometry"):
+        model(batch, anchors)
+    assert torch.equal(nominal.support, only_mask.support)
+    assert not empty.support[..., -m:].any()
+    assert not outside.support[..., -m:].any()
+    assert real_zero.support[..., 2].any()
+    if m == 2:
+        assert not nominal.support[..., 3].any()
+    assert not torch.equal(nominal.local_token, only_mask.local_token)
+    assert torch.isfinite(real_zero.local_token).all()
+
+
+@pytest.mark.parametrize("shift", [0.5, 1e-6])
+def test_fractional_overlap_requires_both_native_reference_samples(inputs, shift):
+    config, (batch, anchors) = inputs
+    model = model_for(config["model"], "local", overlap_slots=1,
+                      overlap_settings=OverlapSettings(3, 1, 0.02))
+    relation = geometry(anchors, 1)
+    eligible = torch.zeros_like(relation.eligible)
+    eligible[0, 0, 0] = True
+    point = torch.full_like(relation.target_start, 100)
+    exact = replace(relation, eligible=eligible, target_start=point, target_end=point,
+                    reference_start=point, reference_end=point)
+    with torch.no_grad():
+        supported = model(batch, anchors, exact)
+        unsupported = model(batch, anchors, replace(exact, shift=exact.shift + shift))
+    assert supported.support[0, 0, 1, 2]
+    assert not unsupported.support[..., 2].any()
+
+
+def test_joint_and_t1_share_single_reference_gain(inputs):
+    config, (batch, anchors) = inputs
+    t1 = model_for(config["model"], "t1")
+    joint = model_for(config["model"], "joint")
+    with torch.no_grad():
+        t1.gate.weight.normal_(std=0.02)
+        t1.gate.bias.fill_(0.2)
+        joint.load_state_dict(t1.state_dict())
+        a = t1(batch, anchors).gains
+        b = joint(batch, anchors).gains
+    torch.testing.assert_close(a[:, :2], b[:, :2])
+
+
+def test_development_writer_with_synthetic_panels(inputs, tmp_path, monkeypatch):
+    from a3_ultrasound import prafe_run
+
+    config, (batch, anchors) = inputs
+
+    class ToyPanel:
+        refs = np.array([[0, 0], [1, 0]])
+        shards = [{"entity": "toy-a"}, {"entity": "toy-b"}]
+        timebase_rows = {
+            entity: {"selected_tau": center[:count].tolist()}
+            for entity, center, count in zip(("toy-a", "toy-b"), anchors, (2, 3))
+        }
+        evaluation_weights = np.array([3.0, 0.5])
+        validation_sampling = {"policy": "synthetic"}
+
+        def batches(self, size, device, generator=None):
+            assert generator is None
+            yield replace(batch, label_mask=None), torch.tensor([0, 1])
+
+        def identity(self, index):
+            return "toy-point-" + str(index), self.shards[index]["entity"]
+
+        def __len__(self):
+            return 2
+
+    panel = ToyPanel()
+    frozen = tmp_path / "synthetic-inputs.json"
+    frozen.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(prafe_run, "load_panels",
+                        lambda *_: ({"epoch_selection_root": "synthetic"},
+                                    {"fold": "F1"}, "toy-signature", panel, panel))
+    monkeypatch.setattr(prafe_run, "use_epoch", lambda *args, **kw: "toy-epoch")
+    config["optimization"]["epochs"] = 1
+    output = tmp_path / "toy-run"
+    result = prafe_run.run_development(config, frozen, "F1", output, "t1", "cpu")
+    assert result["validation_records"] == 2
+    rows = [json.loads(line) for line in (output / "VALIDATION.jsonl").read_text().splitlines()]
+    assert [row["sample_weight"] for row in rows] == [3.0, 0.5]
+    assert rows[0]["label_mask"] == [True, True, False]
+    assert [row["sample_id"] for row in rows] == ["toy-point-0", "toy-point-1"]
+    assert (output / "FINAL.pt").is_file()
+    assert (output / "EPOCHS.jsonl").is_file()
+
+
+def test_partially_overlapping_o_slots_keep_each_support(inputs):
+    config, (batch, anchors) = inputs
+    model = model_for(config["model"], "local", overlap_slots=2,
+                      overlap_settings=OverlapSettings(3, 3, 0.02))
+    relation = geometry(anchors, 2)
+    eligible = torch.zeros_like(relation.eligible)
+    eligible[0, 0, :] = True
+    start = torch.full_like(relation.target_start, 95)
+    end = torch.full_like(start, 100)
+    start[..., 1] = 98
+    end[..., 1] = 102
+    relation = replace(relation, eligible=eligible, target_start=start, target_end=end)
+    with torch.no_grad():
+        result = model(batch, anchors, relation)
+    assert result.support[0, 0, 1, 2:].tolist() == [True, True]
