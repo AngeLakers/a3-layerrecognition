@@ -281,6 +281,58 @@ def test_te_a_and_energy_stats_share_information_and_o_support(inputs):
         torch.testing.assert_close(r[..., :3] + r[..., 3:4], q[..., :3])
 
 
+def test_target_only_energy_matches_support_without_reference_amplitude(inputs, tmp_path):
+    from a3_ultrasound.prafe_run import save_predictions
+
+    config, (batch, anchors) = inputs
+    settings = EnergySettings(9, 5, 0.02)
+    models = {arm: model_for(config["model"], arm, energy_settings=settings).eval()
+              for arm in ("energy-target-only", "energy-stats", "te-a")}
+    target_model = models["energy-target-only"]
+    assert {m.head.network[0].in_features for m in models.values()} == {317}
+    assert len({sum(p.numel() for p in m.parameters()) for m in models.values()}) == 1
+
+    waveform = batch.x_raw.clone()
+    waveform[..., 20:125] = 0  # A valid zero upstream window for the perturbation.
+    zero = replace(batch, x_raw=waveform)
+    shifted = waveform.clone()
+    shifted[..., 20:125] = 4
+    changed = replace(batch, x_raw=shifted)
+    with torch.no_grad():
+        outputs = {arm: model(zero, anchors) for arm, model in models.items()}
+        target = outputs["energy-target-only"]
+        ablated = target.local_token[..., -30:].reshape(2, 3, 3, 2, 5)
+        ordinary = outputs["energy-stats"].local_token[..., -30:].reshape_as(ablated)
+        assert target.energy_support[1, 2, :, 0].all()
+        assert not target.energy_support[0, 2].any()
+        assert all(torch.equal(target.energy_support, out.energy_support) for out in outputs.values())
+        torch.testing.assert_close(ablated[..., :3], ordinary[..., :3])
+        torch.testing.assert_close(ablated[..., 4], ordinary[..., 4])
+        assert torch.count_nonzero(ablated[..., 3]) == 0
+        target_changed = target_model(changed, anchors).local_token[..., -30:].reshape_as(ablated)
+        ordinary_changed = models["energy-stats"](changed, anchors).local_token[..., -30:].reshape_as(ablated)
+        torch.testing.assert_close(target_changed[:, 2], ablated[:, 2])
+        assert not torch.equal(ordinary_changed[1, 2, :, 0, 3], ordinary[1, 2, :, 0, 3])
+
+    class Panel:
+        refs = np.array([[0, 0], [1, 0]])
+        shards = [{"entity": "K2"}, {"entity": "K3"}]
+        timebase_rows = {"K2": {"selected_tau": [100.0, 285.25]},
+                         "K3": {"selected_tau": [100.25, 260.0, 425.5]}}
+        evaluation_weights = np.ones(2)
+
+        def batches(self, _size, _device):
+            yield zero, [0, 1]
+
+        def identity(self, index):
+            return str(index), ("K2", "K3")[index]
+
+    prediction_path = tmp_path / "VALIDATION.jsonl"
+    save_predictions(target_model, Panel(), "cpu", 2, prediction_path)
+    predictions = [json.loads(line) for line in prediction_path.read_text(encoding="utf8").splitlines()]
+    assert [row["energy_support"] for row in predictions] == target.energy_support.tolist()
+
+
 def test_epoch_checkpoint_can_resume_with_same_optimizer_and_rng(inputs, tmp_path, monkeypatch):
     from a3_ultrasound import prafe_run
     from a3_ultrasound.models.prafe import PrafeOutput

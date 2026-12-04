@@ -1,6 +1,8 @@
 """Memory-mapped RF/index access; specimen membership stays outside the model."""
 from __future__ import annotations
 
+import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 import numpy as np
@@ -12,6 +14,54 @@ from a3_ultrasound.data.board_timebase import shared_window_shift
 from a3_ultrasound.data.physical_features import energy_log_ratios,physical_tokens,packed_energy_bounds
 from a3_ultrasound.speed import SpeedOptions,transfer_batch
 from a3_ultrasound.data.length_batches import length_bucket_batches
+
+
+def _source_region_rows(catalog_path, catalog, requested):
+    spec = catalog.get('source_region_exclusion')
+    if spec is None:
+        return None
+    raw = (catalog_path.parent / spec['path']).read_bytes()
+    if spec['schema'] != 'a3-source-region-exclusion-v1' or hashlib.sha256(raw).hexdigest() != spec['sha256']:
+        raise ValueError('Source region exclusion version or content mismatch.')
+    with np.load(BytesIO(raw), allow_pickle=False) as archive:
+        if set(archive.files) != {row['entity'] for row in catalog['entities']}:
+            raise ValueError('Source region exclusion does not cover the catalog boards.')
+        return {name: archive[name] for name in requested}
+
+
+def _label_assignments(catalog_path, catalog):
+    spec = catalog.get('label_assignment')
+    if spec is None:
+        return {}
+    raw = (catalog_path.parent / spec['path']).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != spec['sha256']:
+        raise ValueError('Label assignment manifest content mismatch.')
+    assignment = json.loads(raw)
+    if (assignment['schema'] != 'a3-label-assignment-v1'
+            or set(assignment['boards']) != {row['entity'] for row in catalog['entities']}):
+        raise ValueError('Label assignment version or board set mismatch.')
+    return assignment['boards']
+
+
+def _apply_label_assignment(catalog_path, arrays, spec):
+    raw = (catalog_path.parent / spec['path']).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != spec['sha256']:
+        raise ValueError('Label assignment array content mismatch.')
+    fields = ('y', 'label_mask', 'design_y', 'design_mask', 'eligible')
+    with np.load(BytesIO(raw), allow_pickle=False) as archive:
+        if set(archive.files) != {'source_row', *fields} or not np.array_equal(
+                archive['source_row'], arrays['source_row']):
+            raise ValueError('Label assignment source row identity mismatch.')
+        for key in fields:
+            revised = archive[key]
+            old = arrays[key]
+            if revised.shape != old.shape or revised.dtype != old.dtype:
+                raise ValueError(f'Label assignment shape or dtype mismatch: {key}.')
+            arrays[key] = revised
+    if (np.any(arrays['eligible'] & ~arrays['label_mask'].all(1))
+            or not np.isin(arrays['y'][arrays['label_mask']], (0, 1)).all()
+            or not np.isin(arrays['design_y'][arrays['design_mask']], (0, 1)).all()):
+        raise ValueError('Label assignment contains invalid supervised labels.')
 
 
 class RFShardDataset:
@@ -70,10 +120,11 @@ class RFShardDataset:
         registry={r['entity']:r for r in self.catalog['entities']}
         if not set(requested)<=set(registry):raise ValueError('Unknown entity.')
         self.entities=requested
+        region_exclusion = _source_region_rows(self.path, self.catalog, requested)
+        self.label_assignments = _label_assignments(self.path, self.catalog)
         self.row_view_sha256 = None
         exclusion = None
         if row_view is not None:
-            import hashlib
             raw = Path(row_view["path"]).read_bytes()
             self.row_view_sha256 = hashlib.sha256(raw).hexdigest()
             if self.row_view_sha256 != row_view["sha256"]:
@@ -89,6 +140,9 @@ class RFShardDataset:
             entry=registry[entity]; base=self.path.parent/entry['index_dir']
             arrays={k:np.load(base/f'{k}.npy',mmap_mode='r') for k in
                     ('source_row','offsets','lengths','y','label_mask','design_y','design_mask','eligible','xy','quality')}
+            assignment = self.label_assignments.get(entity, {})
+            if 'arrays' in assignment:
+                _apply_label_assignment(self.path, arrays, assignment['arrays'])
             allowed_rows = arrays['eligible'] if training else np.ones(len(arrays['source_row']), dtype=bool)
             if exclusion is not None:
                 from a3_ultrasound.data.v171_cohort import complete_target
@@ -104,6 +158,17 @@ class RFShardDataset:
                         raise ValueError(f"Frozen target exclusions differ for {entity}.")
                 elif len(gone) != target.sum() or target[gone].any() or not (arrays['y'][gone] == 1).any(1).all():
                     raise ValueError(f"Invalid same-board C exclusions for {entity}.")
+                allowed_rows = allowed_rows.copy()
+                allowed_rows[gone] = False
+            if region_exclusion is not None:
+                pairs = region_exclusion[entity]
+                if pairs.dtype != np.int64 or pairs.ndim != 2 or pairs.shape[1] != 2:
+                    raise ValueError(f'Malformed source region exclusion for {entity}.')
+                gone = pairs[:, 0]
+                source = arrays['source_row']
+                if (np.any(gone < 0) or np.any(gone >= len(source)) or np.any(np.diff(gone) <= 0)
+                        or not np.array_equal(source[gone], pairs[:, 1])):
+                    raise ValueError(f'Source region exclusion identity mismatch for {entity}.')
                 allowed_rows = allowed_rows.copy()
                 allowed_rows[gone] = False
             ids = np.flatnonzero(allowed_rows)
@@ -137,7 +202,7 @@ class RFShardDataset:
                         or not np.isfinite(tau).all() or not (gaps > 0).all()):
                     raise ValueError(f"Invalid frozen interface times for {entity}.")
                 shard['board_interval_samples'] = np.median(gaps)
-            if training and exclusion is not None:
+            if training and (exclusion is not None or region_exclusion is not None):
                 shard['sampling_eligible'] = allowed_rows
             ordinal=len(self.shards);self.shards.append(shard)
             refs.append(np.column_stack((np.full(len(ids),ordinal,dtype=np.int64),ids)))

@@ -30,11 +30,15 @@ def progress(path, **fields):
         save(temp,dict(heartbeat_epoch=time.time(),**fields));temp.replace(path)
 
 
-def catalog_signature(catalog):
+def catalog_signature(catalog, *, include_source_region=True, include_label_assignment=True):
     # Data locations can change on the target host; scientific inputs cannot.
     keys=('entity','K','layer_mm','group','pool_sha256','index_sha256','records')
     data={'input_config':catalog['input_config'],
           'entities':[{k:r.get(k) for k in keys} for r in catalog['entities']]}
+    if include_source_region and 'source_region_exclusion' in catalog:
+        data['source_region_exclusion_sha256'] = catalog['source_region_exclusion']['sha256']
+    if include_label_assignment and 'label_assignment' in catalog:
+        data['label_assignment_sha256'] = catalog['label_assignment']['sha256']
     return hashlib.sha256(json.dumps(data,sort_keys=True,ensure_ascii=False).encode('utf-8')).hexdigest()
 
 

@@ -2,6 +2,14 @@
 
 每节记录该版开发时要解决的问题、完成的工程改动及对应原文。历史配置和实验记录按各自的版本及适用范围阅读。当前入口见 [v1.8 实现说明](docs/V18_IMPLEMENTATION.md)。
 
+## v1.9.1 r1 · PRAFE 前表面对齐与同裁剪对照
+
+PRAFE 开发版读取带摘要的前表面逐点偏移与可靠标签清单。在原始单通道有符号 RF 上统一有效裁剪，绑定源行身份，并在训练抽样与开发预测前应用登记的区域屏蔽。运行回执记录对齐模式、源数据校时表摘要和标签版本。
+
+沿用 [`prafe_v19_energy20.json`](configs/experiment/prafe_v19_energy20.json) 的 seed 23 和固定 20 轮。登记的 `aligned` 模式支持 `global`、`local`、`energy-target-only` 与 `te-a`。`common-crop` 使用相同裁剪和零移位，供独立登记的 Local 对照使用。仅目标能量臂共享能量资格掩码，将参考幅值列固定为零。
+
+使用 `python -m a3_ultrasound.prafe_run`，将项目配发的逐折冻结清单传给 `--frozen-inputs`。清单的 `required_front_alignment` 包含 `manifest`、`sha256` 和 `mode`。从冻结清单自动读取对齐参数，或通过 `--front-alignment` 与 `--front-alignment-mode` 显式指定且保持同一合同。`energy-target-only` 和 `te-a` 需要对应折的已审核能量清单。历史未绑定对齐的配置仍沿用原有入口。
+
 ## v1.8 · 单通道 RF、逐界面读头与配对对照
 
 **当时的想法。** 固定单条 RF 的输入边界，把时序骨干和界面判读分开比较。GRU 比较检验已判界面的候选状态是否能改变波形记忆，M1 比较检验两臂共享声时坐标时，编码后的限窗和高斯偏置能带来什么变化。

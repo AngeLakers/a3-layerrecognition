@@ -18,7 +18,7 @@ HALF_WIDTH = 80
 WINDOW_SIZE = 2 * HALF_WIDTH + 1
 LOCAL_CHANNELS = 16
 GLOBAL_WIDTH = 128
-ENERGY_ARMS = ("energy-stats", "te-a")
+ENERGY_ARMS = ("energy-target-only", "energy-stats", "te-a")
 ARMS = ("global", "local", "joint", "metadata", "t1", *ENERGY_ARMS)
 ENERGY_SLOTS = 2
 ENERGY_WIDTH = 3 * ENERGY_SLOTS * 5
@@ -315,6 +315,8 @@ class PrafeModel(nn.Module):
         energy_support = None
         if self.energy_settings is not None:
             energy, reference, energy_support = energy_statistics(values, raw_valid, bins, self.energy_settings)
+            if self.arm == "energy-target-only":
+                reference = torch.zeros_like(reference)
             features = energy_features(energy, reference, energy_support, relative=self.arm == "te-a")
             local_token = torch.cat((local_token, features.flatten(-3)), dim=-1)
         logits = self.head(torch.cat((token, local_token), dim=-1)).masked_fill(~interface, 0)

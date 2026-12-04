@@ -19,6 +19,7 @@ from a3_ultrasound.models.prafe import (
     ARMS, ENERGY_ARMS, EnergySettings, PrafeModel, prafe_loss, supervision_mask,
 )
 from a3_ultrasound.prafe_energy import EnergyCalibration, audit_energy
+from a3_ultrasound.prafe_front_alignment import FrontAlignment
 from a3_ultrasound.prafe_o1 import O1Manifest, audit_panel, boards_for
 from a3_ultrasound.schema import InterfaceBatch
 from a3_ultrasound.speed import dataset_from_config
@@ -120,7 +121,7 @@ def anchors_for(dataset, indices, batch: InterfaceBatch) -> torch.Tensor:
     return torch.as_tensor(anchors, device=batch.x_raw.device)
 
 
-def load_panels(config_path: Path, fold_name: str, seed: int):
+def load_panels(config_path: Path, fold_name: str, seed: int, *, front_alignment=False):
     frozen = load_config(config_path)
     if frozen.get("protocol") != "A3-v1.8.6-no-thin" or frozen.get("outer_evaluation_permitted"):
         raise ValueError("Use the frozen v1.8.6 no-thin development input config with outer closed.")
@@ -148,21 +149,29 @@ def load_panels(config_path: Path, fold_name: str, seed: int):
             raise ValueError(f"Frozen {key} manifest hash mismatch.")
     speed = dict(frozen.get("speed", {}), length_buckets=False, tf32=False,
                  bf16_autocast=False, cudnn_benchmark=False)
+    if front_alignment:
+        # The cached CPU structure describes the original, uncropped batch.
+        speed["cpu_structure"] = False
     opts = dict(frozen, fold_name=fold_name, seed=seed, window_jitter=None, speed=speed)
     return opts, fold, signature, dataset_from_config(opts, "train"), dataset_from_config(opts, "validation")
 
 
-def predict(model, batch, dataset, ids, o1, mask_only):
+def predict(model, batch, dataset, ids, o1, mask_only, front_alignment=None):
     anchors = anchors_for(dataset, ids, batch)
+    if front_alignment is not None:
+        if o1 is not None:
+            raise ValueError("Front alignment has not been registered with O1 support geometry.")
+        batch, anchors = front_alignment.apply(dataset, ids, batch, anchors)
     geometry = None if o1 is None else o1.geometry(boards_for(dataset, ids), batch)
     return model(batch, anchors, geometry, mask_only=mask_only)
 
 
-def save_predictions(model, dataset, device, size, path, o1=None, mask_only=False):
+def save_predictions(model, dataset, device, size, path, o1=None, mask_only=False, front_alignment=None):
     model.eval()
+    assignments = getattr(dataset, "label_assignments", {})
     with path.open("x", encoding="utf-8") as stream, torch.inference_mode():
         for batch, ids in dataset.batches(size, device):
-            prediction = predict(model, batch, dataset, ids, o1, mask_only)
+            prediction = predict(model, batch, dataset, ids, o1, mask_only, front_alignment)
             logits = prediction.logits.cpu().tolist()
             o_support = prediction.support[..., 2:].cpu().tolist() if o1 is not None else None
             energy_support = None if prediction.energy_support is None else prediction.energy_support.cpu().tolist()
@@ -177,6 +186,8 @@ def save_predictions(model, dataset, device, size, path, o1=None, mask_only=Fals
                 row = dict(sample_id=point, specimen_id=board, logits=z, y=y,
                            label_mask=label, interface_mask=interface,
                            sample_weight=dataset.evaluation_weights[int(index)].item())
+                if "confidence" in assignments.get(board, {}):
+                    row["label_confidence"] = assignments[board]["confidence"]
                 if o_support is not None:
                     row["o1_support"] = o_support[offset]
                 if energy_support is not None:
@@ -283,9 +294,22 @@ def execution_identity(device):
     return result
 
 
+def bind_registered_front_alignment(inputs: Path, supplied: FrontAlignment | None = None):
+    """Apply the R1 table required by a versioned development input, when declared."""
+    spec = read_json(inputs).get("required_front_alignment")
+    if spec is None:
+        return supplied
+    mode = spec.get("mode", "aligned")
+    alignment = supplied if supplied is not None else FrontAlignment(Path(spec["manifest"]), mode)
+    if alignment.mode != mode or alignment.sha256 != spec["sha256"]:
+        raise ValueError("This development input requires its registered R1 front alignment.")
+    return alignment
+
+
 def run_development(config: dict, inputs: Path, fold_name: str, output: Path,
                     arm: str, device: str, *, o1: O1Manifest | None = None, mask_only=False,
-                    calibration: EnergyCalibration | None = None, resume: Path | None = None) -> dict:
+                    calibration: EnergyCalibration | None = None, resume: Path | None = None,
+                    front_alignment: FrontAlignment | None = None) -> dict:
     """Train one explicitly launched development cell, with a fixed final epoch."""
     if device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("CUDA unavailable.")
@@ -297,9 +321,27 @@ def run_development(config: dict, inputs: Path, fold_name: str, output: Path,
             calibration is not None and calibration.purpose != "reviewed"):
         raise ValueError("The energy comparison requires reviewed, explicit T-Energy calibration.")
     optimization = validate_budget(config)
+    front_alignment = bind_registered_front_alignment(inputs, front_alignment)
+    if front_alignment is not None:
+        if arm not in ("global", "local", "energy-target-only", "te-a") or o1 is not None:
+            raise ValueError("R1 front alignment requires a registered arm without O1.")
+        if front_alignment.mode == "common-crop" and arm != "local":
+            raise ValueError("R1 common-crop is registered for the Local zero-shift comparison.")
     seed = config["seed"]
     setup(seed)
-    frozen, fold, signature, training, validation = load_panels(inputs, fold_name, seed)
+    panel_options = {"front_alignment": True} if front_alignment is not None else {}
+    frozen, fold, signature, training, validation = load_panels(inputs, fold_name, seed, **panel_options)
+    alignment_contract = {}
+    if front_alignment is not None:
+        front_alignment.bind(signature, training, validation)
+        alignment_contract["front_alignment"] = front_alignment.contract()
+    assignment = training.catalog.get("label_assignment") if hasattr(training, "catalog") else None
+    if assignment is not None:
+        alignment_contract["label_assignment"] = dict(
+            sha256=assignment["sha256"],
+            confidence={board: tag["confidence"] for board, tag in training.label_assignments.items()
+                        if "confidence" in tag},
+        )
     if o1 is not None:
         o1.bind(fold_name, training, validation)
         config = dict(config, overlap_slots=o1.slots, o1_settings=vars(o1.settings))
@@ -318,7 +360,7 @@ def run_development(config: dict, inputs: Path, fold_name: str, output: Path,
     contract = dict(config=config, fold=fold_name, arm=arm, device=device,
                     frozen_inputs_sha256=fingerprint(inputs), catalog_signature=signature,
                     o1_mode=o1_mode, o1_manifest_sha256=o1_manifest_sha256, energy_sha256=energy_sha256,
-                    execution=execution_identity(device))
+                    execution=execution_identity(device), **alignment_contract)
     start_epoch, resume_sha256 = 1, None
     if resume is not None:
         raw = resume.read_bytes()
@@ -349,17 +391,17 @@ def run_development(config: dict, inputs: Path, fold_name: str, output: Path,
                energy_calibration_sha256=energy_sha256,
                energy_settings=None if calibration is None else vars(calibration.settings),
                start_epoch=start_epoch, resume_checkpoint_sha256=resume_sha256,
-               execution=contract["execution"]))
+               execution=contract["execution"], **alignment_contract))
     with (output / "EPOCHS.jsonl").open("x", encoding="utf-8") as log:
         for epoch in range(start_epoch, optimization["epochs"] + 1):
             model.train()
             selection_sha = use_epoch(training, frozen["epoch_selection_root"], epoch,
                                       seed=seed, catalog_signature=signature)
-            loss_total, records = 0.0, 0
+            loss_total, records, updates = 0.0, 0, 0
             # The frozen epoch manifest already specifies the full batch order.
             for batch, ids in training.batches(optimization["batch_size"], device):
                 optimizer.zero_grad(set_to_none=True)
-                prediction = predict(model, batch, training, ids, o1, mask_only)
+                prediction = predict(model, batch, training, ids, o1, mask_only, front_alignment)
                 loss = prafe_loss(prediction, batch)
                 if loss is None:
                     continue
@@ -367,6 +409,9 @@ def run_development(config: dict, inputs: Path, fold_name: str, output: Path,
                     raise FloatingPointError("Non-finite PRAFE BCE.")
                 loss.backward()
                 optimizer.step()
+                updates += 1
+                if updates % 512 == 0:
+                    print(f"TRAIN_PROGRESS epoch={epoch} updates={updates}", flush=True)
                 count = int(supervision_mask(batch).any(-1).sum())
                 loss_total += float(loss.detach()) * count
                 records += count
@@ -379,7 +424,7 @@ def run_development(config: dict, inputs: Path, fold_name: str, output: Path,
                 save_checkpoint(epoch, f"EPOCH_{epoch:02d}.pt")
     save_checkpoint(optimization["epochs"], "FINAL.pt")
     save_predictions(model, validation, device, optimization["evaluation_batch_size"],
-                     output / "VALIDATION.jsonl", o1, mask_only)
+                     output / "VALIDATION.jsonl", o1, mask_only, front_alignment)
     result = dict(status="completed", fold=fold_name, arm=arm, validation_records=len(validation))
     write_json(output / "RESULT.json", result)
     return result
@@ -397,6 +442,8 @@ def main():
     parser.add_argument("--o1-mode", choices=("score", "mask-only"))
     parser.add_argument("--te-settings", type=Path)
     parser.add_argument("--resume", type=Path)
+    parser.add_argument("--front-alignment", type=Path)
+    parser.add_argument("--front-alignment-mode", choices=("aligned", "common-crop"))
     run = parser.add_mutually_exclusive_group(required=True)
     run.add_argument("--smoke", action="store_true")
     run.add_argument("--audit-o1", action="store_true")
@@ -416,6 +463,9 @@ def main():
         parser.error("--audit-energy requires --te-settings.")
     if args.resume and not args.run_development:
         parser.error("--resume requires --run-development.")
+    if bool(args.front_alignment) != bool(args.front_alignment_mode) or (
+            args.front_alignment and not args.run_development):
+        parser.error("--front-alignment and --front-alignment-mode require each other and --run-development.")
     if args.o1_mode and (not args.run_development or not args.o1_manifest):
         parser.error("--o1-mode requires --run-development and --o1-manifest.")
     if args.o1_manifest and not (args.audit_o1 or args.run_development):
@@ -446,9 +496,11 @@ def main():
             ))
             result = dict(fold=args.fold, verified_epochs=len(epochs))
         else:
+            alignment = (FrontAlignment(args.front_alignment, args.front_alignment_mode)
+                         if args.front_alignment else None)
             result = run_development(config, args.frozen_inputs, args.fold, args.out, arm,
                                      args.device, o1=o1, mask_only=args.o1_mode == "mask-only",
-                                     calibration=calibration, resume=args.resume)
+                                     calibration=calibration, resume=args.resume, front_alignment=alignment)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

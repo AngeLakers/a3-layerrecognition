@@ -155,6 +155,36 @@ def test_evaluation_keeps_natural_counts_and_unknown_mask(toy_catalog):
     assert a.annotations([2])[0]['quality_flagged'] is True
 
 
+def test_source_region_gates_training_epochs_and_recognition(toy_catalog, tmp_path):
+    from hashlib import sha256
+    from a3_ultrasound.data.epoch_sampling import epoch_refs
+    from a3_ultrasound.stream_training import catalog_signature
+
+    catalog = json.loads(toy_catalog.read_bytes())
+    previous = catalog_signature(catalog)
+    mask = tmp_path / 'corner_rows.npz'
+    empty = np.empty((0, 2), dtype=np.int64)
+    np.savez(mask, AL=np.array([[11, 111]], dtype=np.int64), TC=empty, heldout=empty)
+    catalog['source_region_exclusion'] = dict(schema='a3-source-region-exclusion-v1',
+                                             path=mask.name, sha256=sha256(mask.read_bytes()).hexdigest())
+    assert catalog_signature(catalog) != previous
+    assert catalog_signature(catalog, include_source_region=False) == previous
+    toy_catalog.write_text(json.dumps(catalog), encoding='utf-8')
+    train = RFShardDataset(toy_catalog, ['AL'], training=True)
+    validation = RFShardDataset(toy_catalog, ['AL'])
+    assert len(validation) == 11 and 11 not in validation.refs[:, 1]
+    epoch_rows = epoch_refs(train.shards, 23, 1)[:, 1]
+    assert 11 not in train.refs[:, 1] and 11 not in epoch_rows
+    assert set(epoch_rows) >= {0, 1}
+    np.savez(mask, AL=np.array([[11, 112]], dtype=np.int64), TC=empty, heldout=empty)
+    with pytest.raises(ValueError, match='content mismatch'):
+        RFShardDataset(toy_catalog, ['AL'])
+    catalog['source_region_exclusion']['sha256'] = sha256(mask.read_bytes()).hexdigest()
+    toy_catalog.write_text(json.dumps(catalog), encoding='utf-8')
+    with pytest.raises(ValueError, match='identity mismatch'):
+        RFShardDataset(toy_catalog, ['AL'])
+
+
 def test_v14_stage2_uses_actual_epoch_refs_and_never_opens_outer(toy_catalog,tmp_path):
     from a3_ultrasound.data.epoch_sampling import freeze_epochs
     from a3_ultrasound.stream_training import catalog_signature
