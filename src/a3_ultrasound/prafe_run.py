@@ -18,6 +18,7 @@ from a3_ultrasound.data.epoch_sampling import use_epoch
 from a3_ultrasound.models.prafe import (
     ARMS, ENERGY_ARMS, EnergySettings, PrafeModel, prafe_loss, supervision_mask,
 )
+from a3_ultrasound.prafe_backwall_view import DEVELOPMENT_PROTOCOL, BackwallRFView
 from a3_ultrasound.prafe_energy import EnergyCalibration, audit_energy
 from a3_ultrasound.prafe_front_alignment import FrontAlignment
 from a3_ultrasound.prafe_o1 import O1Manifest, audit_panel, boards_for
@@ -123,8 +124,11 @@ def anchors_for(dataset, indices, batch: InterfaceBatch) -> torch.Tensor:
 
 def load_panels(config_path: Path, fold_name: str, seed: int, *, front_alignment=False):
     frozen = load_config(config_path)
-    if frozen.get("protocol") != "A3-v1.8.6-no-thin" or frozen.get("outer_evaluation_permitted"):
-        raise ValueError("Use the frozen v1.8.6 no-thin development input config with outer closed.")
+    protocol = frozen.get("protocol")
+    if protocol not in ("A3-v1.8.6-no-thin", DEVELOPMENT_PROTOCOL) or frozen.get("outer_evaluation_permitted"):
+        raise ValueError("Use a registered development input config with outer closed.")
+    if (protocol == DEVELOPMENT_PROTOCOL) != ("required_backwall_rf_view" in frozen):
+        raise ValueError("The versioned RF view and development protocol must agree.")
     if frozen.get("input_window_policy") != {
         "name": "board_timebase", "halfwidth_samples": 80
     }:
@@ -296,13 +300,19 @@ def execution_identity(device):
 
 def bind_registered_front_alignment(inputs: Path, supplied: FrontAlignment | None = None):
     """Apply the R1 table required by a versioned development input, when declared."""
-    spec = read_json(inputs).get("required_front_alignment")
+    configuration = read_json(inputs)
+    spec = configuration.get("required_front_alignment")
+    rf_view = configuration.get("required_backwall_rf_view")
     if spec is None:
+        if rf_view is not None:
+            raise ValueError("A v1.9.3 RF view requires the registered R1 source offsets.")
         return supplied
     mode = spec.get("mode", "aligned")
     alignment = supplied if supplied is not None else FrontAlignment(Path(spec["manifest"]), mode)
     if alignment.mode != mode or alignment.sha256 != spec["sha256"]:
         raise ValueError("This development input requires its registered R1 front alignment.")
+    if rf_view is not None:
+        return BackwallRFView(Path(rf_view["manifest"]), rf_view["sha256"], rf_view["variant"], alignment)
     return alignment
 
 

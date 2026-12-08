@@ -2,6 +2,12 @@
 
 每节记录该版开发时要解决的问题、完成的工程改动及对应原文。历史配置和实验记录按各自的版本及适用范围阅读。当前入口见 [v1.8 实现说明](docs/V18_IMPLEMENTATION.md)。
 
+## v1.9.3 · DataAlign RF 输入与可辨识性诊断
+
+PRAFE 开发分支接入按源行登记的底波后 RF 视图，提供零移位、DataAlign 对齐和仅训练时扰动三种输入。读入保留原始有符号 RF，使用真实有效长度计算掩码与界面读窗。
+
+[输入准备](scripts/prepare_v193_rf_input.py)与[五折读回](scripts/verify_v193_rf_input.py)使用 A3 资料库配发的开发清单。诊断脚本覆盖 [RF 时间窗可辨识性](scripts/v193_rf_identifiability.py)、[一维传播路径](scripts/v193_propagation_reference.py)、[板内与跨板差波](scripts/v193_cross_board_direction.py)，以及[空间负对照与四板映射](scripts/v193_spatial_negative_control.py)。诊断依赖按脚本使用 scikit-learn、XGBoost 和 Matplotlib。
+
 ## v1.9.1 r1 · PRAFE 前表面对齐与同裁剪对照
 
 PRAFE 开发版读取带摘要的前表面逐点偏移与可靠标签清单。在原始单通道有符号 RF 上统一有效裁剪，绑定源行身份，并在训练抽样与开发预测前应用登记的区域屏蔽。运行回执记录对齐模式、源数据校时表摘要和标签版本。
