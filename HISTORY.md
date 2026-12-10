@@ -1,6 +1,10 @@
 # A3 版本历史
 
-每节记录该版开发时要解决的问题、完成的工程改动及对应原文。历史配置和实验记录按各自的版本及适用范围阅读。当前入口见 [v1.8 实现说明](docs/V18_IMPLEMENTATION.md)。
+每节记录该版开发时要解决的问题、完成的工程改动及对应原文。历史配置和实验记录按各自的版本及适用范围阅读。当前入口见 [v1.9.4 实现说明](docs/V194_IMPLEMENTATION.md)。
+
+## v1.9.4 · InceptionTime 与 RF 双路评分
+
+在 v1.9.3 RF 输入口径上接入单 InceptionTime 上下文评分和独立 RF 测量评分。测量路使用整窗功率、上游条件与目标功率的显式交互，以及目标窗局部时相特征。F-B 在对齐 logit 域静态合分并保留缺失回退。固定窗 CPU Hilbert 计算复用预计算卷积核。发布状态为工程实现和读回，正式训练和跨板分类验证待执行。
 
 ## v1.9.3 · DataAlign RF 输入与可辨识性诊断
 
@@ -15,6 +19,20 @@ PRAFE 开发版读取带摘要的前表面逐点偏移与可靠标签清单。�
 沿用 [`prafe_v19_energy20.json`](configs/experiment/prafe_v19_energy20.json) 的 seed 23 和固定 20 轮。登记的 `aligned` 模式支持 `global`、`local`、`energy-target-only` 与 `te-a`。`common-crop` 使用相同裁剪和零移位，供独立登记的 Local 对照使用。仅目标能量臂共享能量资格掩码，将参考幅值列固定为零。
 
 使用 `python -m a3_ultrasound.prafe_run`，将项目配发的逐折冻结清单传给 `--frozen-inputs`。清单的 `required_front_alignment` 包含 `manifest`、`sha256` 和 `mode`。从冻结清单自动读取对齐参数，或通过 `--front-alignment` 与 `--front-alignment-mode` 显式指定且保持同一合同。`energy-target-only` 和 `te-a` 需要对应折的已审核能量清单。历史未绑定对齐的配置仍沿用原有入口。
+
+v1.9.2 判别信息图谱使用同一份 v1.9.1 r1 源码快照。原 v1.9.2 分支和 v1.9.1 r1 的代码提交均为 `4d7125a`，该轮独立配置、执行与结果由 A3 研究资料库维护。
+
+## v1.9 · PRAFE 开发臂
+
+加入 PRAFE 局部证据、O1 几何与审核工具，以及固定轮数的 RF 能量比较。[历史构建计划](docs/PRAFE_V19_TRAINING_PLAN.md)
+
+## v1.8.6 · 读头复算和 R1 对照
+
+加入 Stage 1 donor 对照、板间相对时间尺度、R1 读头复算和 C3 比较。[实现](docs/V186.md) · [R1 记录](docs/V186_R1.md)
+
+## v1.8.5 · 并行对照实现
+
+加入 v1.8.5 的工程并行运行、指标和后处理模块，后续恢复基线随同一提交历史保留。
 
 ## v1.8 · 单通道 RF、逐界面读头与配对对照
 
@@ -60,7 +78,7 @@ PRAFE 开发版读取带摘要的前表面逐点偏移与可靠标签清单。�
 
 ## 已合并分支的恢复点
 
-`master` 是当前唯一开发分支。下列标签固定合并前各远端分支的最后一个提交，可用于查看当时的 README、配置和代码。
+`main` 保留各版本按原先提交次序积累的代码。标签可检出各阶段冻结时的 README、配置和源码。
 
 | 原分支 | 提交 | 归档标签 |
 | --- | --- | --- |
@@ -70,3 +88,9 @@ PRAFE 开发版读取带摘要的前表面逐点偏移与可靠标签清单。�
 | `v1.7-baselines` | `7c90714` | [archive/v1.7-baselines](https://github.com/AngeLakers/a3-layerrecognition/tree/archive/v1.7-baselines) |
 | `codex/v171-fixed40` | `ee005bd` | [archive/v1.7.1-fixed40](https://github.com/AngeLakers/a3-layerrecognition/tree/archive/v1.7.1-fixed40) |
 | `codex/v18-state-gru` | `ad25db0` | [archive/v1.8-state-gru](https://github.com/AngeLakers/a3-layerrecognition/tree/archive/v1.8-state-gru) |
+| `master` | `b2dedb5` | [v1.8](https://github.com/AngeLakers/a3-layerrecognition/tree/v1.8) |
+| `codex/v185-implementation` | `7f2f59a` | [v1.8.5](https://github.com/AngeLakers/a3-layerrecognition/tree/v1.8.5) |
+| `codex/v186-stage1` | `bcd2705` | [v1.8.6](https://github.com/AngeLakers/a3-layerrecognition/tree/v1.8.6) |
+| `codex/prafe-v19-16` | `b9d75c0` | [v1.9](https://github.com/AngeLakers/a3-layerrecognition/tree/v1.9) |
+| `codex/v1.9.1-r1`、`codex/v1.9.2` | `4d7125a` | [v1.9.1](https://github.com/AngeLakers/a3-layerrecognition/tree/v1.9.1) · [v1.9.2 同源码快照](https://github.com/AngeLakers/a3-layerrecognition/tree/v1.9.2) |
+| `codex/v1.9.3-rf-input` | `792cb67` | [v1.9.3](https://github.com/AngeLakers/a3-layerrecognition/tree/v1.9.3) |

@@ -1,0 +1,42 @@
+{
+  "version": "v194-engineering-1",
+  "scope": "engineering_only",
+  "seed": 23,
+  "model": {
+    "architecture_version": "a3-v1.8",
+    "backbone": "inceptiontime",
+    "input_channels": 1,
+    "backbone_stage": "final_pre_pool",
+    "backbone_norm": "group8",
+    "canonical_per_trace": false,
+    "query_view": "position2",
+    "head_type": "local_independent",
+    "query_dim": 64,
+    "attention_dim": 64,
+    "token_dim": 128,
+    "common_feature_dim": 128,
+    "max_interfaces": 6,
+    "local_base_type": "mlp",
+    "local_base_hidden_dim": 32,
+    "readout_scope": "full_waveform",
+    "relative_time_attention": true,
+    "relative_time_scale": "fixed80"
+  },
+  "measurement": {
+    "power_floor": 1e-10,
+    "edge": 4,
+    "fs_hz": 200000000,
+    "frequency_band_hz": [
+      2000000,
+      15000000
+    ],
+    "source_rows_per_board": 32
+  },
+  "diagnostic_fusion": {
+    "b_slope": 1,
+    "b_bias": 0,
+    "p_slope": 1,
+    "p_bias": 0,
+    "weight": 0.5
+  }
+}

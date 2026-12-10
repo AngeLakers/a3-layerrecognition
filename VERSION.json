@@ -1,9 +1,9 @@
 {
-  "architecture_version": "a3-v1.4",
-  "package_version": "1.4.0",
-  "protocol_version": "V1.4-freeze",
-  "labels": "V2",
-  "base_commit": "113a02d9e01615b05abeb8c6717680eee6f675b2",
-  "status": "frozen_protocol",
+  "architecture_version": "a3-v1.9.4",
+  "package_version": "1.9.4",
+  "protocol_version": "v194-engineering-1",
+  "labels": "R1",
+  "base_commit": "792cb673b9ebc267348e6aa12c48568d3691cad7",
+  "status": "engineering_validated",
   "formal_training_permitted": false
 }
