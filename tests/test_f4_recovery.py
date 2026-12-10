@@ -60,7 +60,10 @@ def test_recovery_keeps_last_and_fixed_weights_before_selecting(tmp_path, monkey
     monkeypatch.setattr(stream_training, "speed_context", lambda *_a, **_k: nullcontext())
     attempt = {"attempt_mask_sha256": None, "attempted": 0, "changed": 0, "eligible": 0}
     monkeypatch.setattr(stream_training, "training_conditional", lambda model, _batch, **_kw: (model.weight, attempt))
-    monkeypatch.setattr(stream_training, "head_training_loss", lambda out, _batch, **_kw: SimpleNamespace(total=out.sum()))
+    monkeypatch.setattr(
+        stream_training, "head_training_loss",
+        lambda out, _batch, **_kw: SimpleNamespace(total=out.sum(), weight_summary=None),
+    )
     monkeypatch.setattr(stream_training, "evaluate_stream", evaluate)
     run = tmp_path / "run"
     result = stream_training.train(config, run, fold_name="F4", head="local_independent", seed=23)
