@@ -3,7 +3,7 @@
 Software validation does not establish research performance claims.
 """
 
-__version__ = "1.9.4"
+__version__ = "1.9.5"
 
 from .schema import (
     INTERFACE_META_DIM,
