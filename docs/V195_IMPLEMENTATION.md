@@ -17,3 +17,5 @@ python -m pytest -q tests/test_prafe_v195.py tests/test_prafe_v194.py
 ~~~
 
 本版提供模型与烟测入口。正式数据清单、逐折 B32 权重、拟合与源侧阈值绑定及留板结果由研究资料库管理。[版本历史](../HISTORY.md)
+
+后续设计见[保留上游参考身份的修改方案](V195_RELATION_REVISION_PLAN.md)。
