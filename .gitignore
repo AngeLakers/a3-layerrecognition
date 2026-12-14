@@ -19,3 +19,6 @@ profile_output/
 
 # PyCharm stores shareable project settings in .idea/.
 # Its own .idea/.gitignore excludes workspace-local state.
+
+# Private board assignments, historical scoring support and registration digests
+/configs/experiment/prafe_v196.json
