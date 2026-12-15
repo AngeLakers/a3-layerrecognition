@@ -43,3 +43,16 @@ python -m pytest -q tests/test_prafe_query_waveform.py tests/test_prafe_v196.py 
 `REPORT.json` 给出 C 对 Q 的主比较、C 对 S 的等容量检查、分组和删一板结果及各保护项。先按板等权，再按两组等权。训练和回放源码摘要分列。`BOARDS.json` 和各 `*_PAIRED.json` 保留状态混淆、支持、改对改错及固定阈值的判断。
 
 `MATCHED_FPR.json` 单列离线误报预算回放，Q 本身也重新定阈值。模型内关路、分支统计和逐轮梯度仅用于判断模型依赖。分支描述按抽中行等权，增益分位数合并样本和通道。指标增益本身不能证明具体传播机制。
+
+## v1.9.6-r1 · 整批掩码执行
+
+默认使用原有 `grouped`，按每条 RF 的真实长度分组。选择 `--execution masked-r1` 可让当前批次中的不同长度共同通过 InceptionTime。保留原 DataAlign、取窗、训练索引、批次顺序、样本权重、标签、Query 与读头。每批在最长有效位置截断。模型只复用已有参数，历史权重可按原键严格载入。
+
+R1 在卷积前将无效位置置零，最大池化前以负无穷屏蔽无效位置，池化后再清零。GroupNorm 按单条波形和通道组计算有效位置的均值及总体方差，仿射变换与残差相加后屏蔽无效位置。仅支持本版 FP32 的 group8 InceptionTime。没有全局骨干的 L 保持原计算。
+
+~~~powershell
+python -m a3_ultrasound.prafe_v196_run smoke --execution masked-r1 --output local/v196-r1-smoke
+python -m pytest -q tests/test_prafe_v196_r1.py
+~~~
+
+`prepare` 沿用原数据锁。实板测试时，`profile`、`fit` 与 `report` 必须选用同一执行方式，采用独立输出目录。记录缺少 execution 字段的旧结果按 grouped 处理。原始权重可用于推理对照，禁止跨模式从优化器断点续跑。批量卷积和浮点归约顺序可能引入数值差异，固定权重的回放不能保证从头训练的效果一致。

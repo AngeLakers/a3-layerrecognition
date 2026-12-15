@@ -10,6 +10,7 @@ import torch
 
 from .models.prafe import EnergySettings
 from .models.prafe_v196 import CORE, OPTIONAL, ConditionalReader, build_reader, decision
+from .models.prafe_v196_r1 import EXECUTIONS, configure_execution
 from .prafe_run import checkpoint_rng, fingerprint, read_json, restore_rng, setup, smoke_batch, write_json
 from .prafe_v195_r1_run import (batch_at, check_deadline, chunks, model_settings, parse_deadline,
                                 points, runtime_identity, update)
@@ -20,7 +21,7 @@ from .prafe_v196_metrics import META, board_report, paired_changes
 from .prafe_v196_report import aggregate, verify_diagnostics
 
 
-def factory(arm, cfg, lock, device):
+def factory(arm, cfg, lock, device, *, execution="grouped"):
     setup(cfg["seed"])
     energy = None
     if arm == "B1":
@@ -30,12 +31,12 @@ def factory(arm, cfg, lock, device):
     factors = lock["balance"] if arm == "C-B" else None
     if arm == "C-B" and factors is None:
         raise ValueError("No two-class fitting support for C-B")
-    net = build_reader(model_settings(), arm, energy).to(device)
+    net = configure_execution(build_reader(model_settings(), arm, energy), execution).to(device)
     opt = torch.optim.AdamW(net.parameters(), lr=cfg["lr"], weight_decay=cfg["weight_decay"])
     return net, opt, factors
 
 
-def smoke(output: Path):
+def smoke(output: Path, *, execution="grouped"):
     """No pointer, real lock, supervised fit or dispatch."""
     cfg = SETTINGS
     batch, anchors = smoke_batch()
@@ -43,7 +44,7 @@ def smoke(output: Path):
     results = {}
     for arm in CORE + OPTIONAL:
         setup(cfg["seed"])
-        net = build_reader(model_settings(), arm, EnergySettings(9, 5, .02)).eval()
+        net = configure_execution(build_reader(model_settings(), arm, EnergySettings(9, 5, .02)), execution).eval()
         scores, available = decision(net, batch, anchors)
         loss = supervision(scores, batch, available, arm, [1., 1.] if arm == "C-B" else None).loss()
         loss.backward()
@@ -61,7 +62,7 @@ def smoke(output: Path):
             torch.testing.assert_close(q, scores, rtol=0, atol=0)
             item.update(unit_gain_equal_Q=True, W_gradient=float(net.gate.weight.grad.norm()))
         results[arm] = item
-    write_json(output/"SYNTHETIC.json", dict(scope="synthetic_cpu", version=VERSION,
+    write_json(output/"SYNTHETIC.json", dict(scope="synthetic_cpu", version=VERSION, execution=execution,
                optimizer_steps=0, real_inputs=False, seed=cfg["seed"], arms=results))
 
 
@@ -72,10 +73,10 @@ def _step(net, opt, batch, anchor, arm, factors, audit):
     return update(terms.loss(), opt)
 
 
-def profile(ds, reader, lock, folder, arm, device, deadline, *, warm=8, steps=48):
+def profile(ds, reader, lock, folder, arm, device, deadline, *, warm=8, steps=48, execution="grouped"):
     """Disposable optimizer and synthetic labels, on approved fit-only A rows."""
     cfg = design()
-    net, opt, factors = factory(arm, cfg, lock, device)
+    net, opt, factors = factory(arm, cfg, lock, device, execution=execution)
     refs = points(folder, "fit", 1)
     audit = EpochAudit()
     if device.type == "cuda":
@@ -135,7 +136,7 @@ def fit_cell(ds, reader, folder, output, identity, lock, arm, device, deadline, 
     attempt = output / f"attempt_{len(list(output.glob('attempt_*')))+1:03d}"
     attempt.mkdir()
     try:
-        net, opt, factors = factory(arm, cfg, lock, device)
+        net, opt, factors = factory(arm, cfg, lock, device, execution=identity.get("execution", "grouped"))
         done, history = 0, []
         if resume and (output/"RESUME.pt").is_file():
             saved = torch.load(output/"RESUME.pt", map_location="cpu", weights_only=True)
@@ -265,13 +266,15 @@ def run_registered(args):
     ds, reader, val, lock = open_group(args.inputs, args.lock, args.group)
     folder = args.lock/args.group
     identity = dict(version=VERSION, group=args.group, arm=args.arm, device=str(device),
+                    execution=args.execution,
                     support_sha256=fingerprint(args.lock/"SUPPORT.json"),
                     group_lock_sha256=fingerprint(folder/"LOCK.json"),
                     runtime=runtime_identity(device), registered=lock["identity"])
     if args.action == "profile":
         args.output.mkdir(parents=True, exist_ok=False)
         try:
-            data = profile(ds, reader, lock, folder, args.arm, device, args.deadline)
+            data = profile(ds, reader, lock, folder, args.arm, device, args.deadline,
+                           execution=args.execution)
             write_json(args.output/"PROFILE.json", dict(identity=identity, profile=data))
         except Exception as exc:
             write_json(args.output/"PROFILE_FAILED.json", dict(kind=type(exc).__name__, error=str(exc)))
@@ -293,14 +296,17 @@ def run_registered(args):
 def parser():
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(dest="action", required=True)
-    demo = commands.add_parser("smoke")
+    engine = argparse.ArgumentParser(add_help=False)
+    engine.add_argument("--execution", choices=EXECUTIONS, default="grouped",
+                        help="grouped (original) or masked-r1 (single-pass FP32)")
+    demo = commands.add_parser("smoke", parents=[engine])
     demo.add_argument("--output", required=True, type=Path)
     prep = commands.add_parser("prepare")
     prep.add_argument("--inputs", required=True, type=Path)
     prep.add_argument("--output", required=True, type=Path)
     prep.add_argument("--approved", required=True, choices=["M0b"])
     for name in ("profile", "fit"):
-        run = commands.add_parser(name)
+        run = commands.add_parser(name, parents=[engine])
         run.add_argument("--approved", required=True, choices=["core", *OPTIONAL])
         run.add_argument("--inputs", type=Path, required=True)
         run.add_argument("--lock", type=Path, required=True)
@@ -312,7 +318,7 @@ def parser():
         if name == "fit":
             run.add_argument("--profile", type=Path, required=True)
             run.add_argument("--resume", action="store_true")
-    report = commands.add_parser("report")
+    report = commands.add_parser("report", parents=[engine])
     report.add_argument("--run", type=Path, required=True)
     report.add_argument("--lock", type=Path, required=True)
     report.add_argument("--output", type=Path, required=True)
@@ -323,11 +329,11 @@ def parser():
 def main():
     args = parser().parse_args()
     if args.action == "smoke":
-        smoke(args.output)
+        smoke(args.output, execution=args.execution)
     elif args.action == "prepare":
         prepare_all(args.inputs, args.output)
     elif args.action == "report":
-        aggregate(args.run, args.lock, args.output, weak_arms=args.weak_arms)
+        aggregate(args.run, args.lock, args.output, weak_arms=args.weak_arms, execution=args.execution)
     else:
         run_registered(args)
 

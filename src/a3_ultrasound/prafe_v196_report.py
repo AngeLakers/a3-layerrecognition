@@ -4,6 +4,7 @@ import csv
 import numpy as np
 
 from .models.prafe_v196 import CORE, NEW_HEADS, OPTIONAL
+from .models.prafe_v196_r1 import EXECUTIONS
 from .prafe_run import execution_identity, fingerprint, read_json, write_json
 from .prafe_v195_r1_metrics import rate
 from .prafe_v195_r1_run import arrays
@@ -60,7 +61,7 @@ def verify_diagnostics(folder, arm, history):
         raise ValueError("Fixed sample for diagnostics changed across attempts")
 
 
-def collect_arm(run, root, arm, support, cfg):
+def collect_arm(run, root, arm, support, cfg, execution="grouped"):
     rows = []
     packages = set()
     for g in GROUPS:
@@ -68,6 +69,8 @@ def collect_arm(run, root, arm, support, cfg):
         done = read_json(folder/"DONE.json")
         identity = done["identity"]
         source = root/g/"LOCK.json"
+        if execution not in EXECUTIONS or identity.get("execution", "grouped") != execution:
+            raise ValueError("Mixed or incorrect backbone execution mode")
         if (identity != read_json(folder/"IDENTITY.json") or identity["version"] != VERSION
                 or identity["arm"] != arm or identity["group"] != g
                 or identity["support_sha256"] != fingerprint(root/"SUPPORT.json")
@@ -123,7 +126,7 @@ def effect_rows(contrast, boards, flips, cfg):
             yield row
 
 
-def aggregate(run, root, output, *, weak_arms=()):
+def aggregate(run, root, output, *, weak_arms=(), execution="grouped"):
     cfg = design()
     support = read_json(root/"SUPPORT.json")
     if (support["version"] != VERSION or support["sealed_opened"] is not False
@@ -156,7 +159,7 @@ def aggregate(run, root, output, *, weak_arms=()):
         raise ValueError("Incomplete screen; no partial ranking")
     predictions, boards, versions = {}, {}, set()
     for arm in arms:
-        pred, package = collect_arm(run, root, arm, support, cfg)
+        pred, package = collect_arm(run, root, arm, support, cfg, execution)
         versions.add(package)
         predictions[arm] = pred
         boards[arm] = board_report(pred, pred["logit"], pred["available"])
@@ -183,7 +186,7 @@ def aggregate(run, root, output, *, weak_arms=()):
     write_json(output/"MATCHED_FPR.json", {a: matched_point_fpr(x, x["logit"], predictions["Q"]["logit"])
                                           for a, x in predictions.items() if a != "L"})
     passed = all(results["C_vs_"+b]["passed"] is True for b in ("Q", "S"))
-    summary = dict(scope="development_only", sealed_opened=False, arms=list(arms),
+    summary = dict(scope="development_only", execution=execution, sealed_opened=False, arms=list(arms),
                    status="INCOMPLETE_B1_UNSUPPORTED" if unsupported else "COMPLETE",
                    unsupported_B1=unsupported, B1_inventory=inventory,
                    structural_screen_passed=None if unsupported else passed,
