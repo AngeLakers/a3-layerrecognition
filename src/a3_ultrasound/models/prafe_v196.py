@@ -16,7 +16,8 @@ N = 2 * HALF_WIDTH - 1
 D = 2 * LOCAL_CHANNELS * NUM_SEGMENTS
 CORE = ("L", "B32", "B1", "W-Q", "Q", "S", "C")
 OPTIONAL = ("C-W", "C-B")
-NEW_HEADS = ("L", "Q", "S", "C", *OPTIONAL)
+NO_RAW = "C-NR"  # separate from the historical matrix and the weak-supervision arms
+NEW_HEADS = ("L", "Q", "S", "C", *OPTIONAL, NO_RAW)
 
 
 @dataclass(frozen=True)
@@ -83,6 +84,11 @@ class ConditionalReader(nn.Module):
         self.local = original.local
         self.score = None if arm == "L" else original.score
         self.value = nn.Linear(N + D, GLOBAL_WIDTH, bias=False)
+        if arm == NO_RAW:
+            # Draw exactly C's initialization, then keep only the pooled columns.
+            # No bypass parameters or optimizer state survive in this reader.
+            self.value.weight = nn.Parameter(self.value.weight[:, N:].detach().contiguous())
+            self.value.in_features = D
         self.gate = None
         if arm not in ("Q", "L"):
             self.gate = nn.Linear(D, LOCAL_CHANNELS, bias=False)
@@ -128,9 +134,14 @@ class ConditionalReader(nn.Module):
         pooled = mean if self.encoder is None else (attention[..., None] * z).sum(-2).flatten(-2)
         source = upstream_mask(complete)
         gain = self.gains(mean, source)
-        raw_term = F.linear(x, self.value.weight[:, :N])
-        value_term = F.linear(modulate(pooled, gain), self.value.weight[:, N:])
-        logits = self.head(context + raw_term + value_term).masked_fill(~available, 0)
+        value_term = F.linear(modulate(pooled, gain), self.value.weight[:, -D:])
+        if self.arm == NO_RAW:
+            raw_term = torch.zeros_like(value_term)  # diagnostic slot only
+            fused = context + value_term
+        else:
+            raw_term = F.linear(x, self.value.weight[:, :N])
+            fused = context + raw_term + value_term
+        logits = self.head(fused).masked_fill(~available, 0)
         if not torch.isfinite(logits).all():
             raise ValueError("Nonfinite readout")
         return Readout(logits, available, complete, source, window, live, context, score,
@@ -145,7 +156,7 @@ class ConditionalReader(nn.Module):
         if self.training or self.encoder is None:
             raise ValueError("Use an eval-mode full reader")
         g, r, v = out.context, out.raw_term, out.value_term
-        w = self.value.weight[:, N:]
+        w = self.value.weight[:, -D:]
         variants = dict(no_raw=g + v, no_value=g + r, no_local=g,
                         unit_gain=g + r + F.linear(out.pooled, w),
                         uniform=g + r + F.linear(modulate(out.mean, out.gain), w),

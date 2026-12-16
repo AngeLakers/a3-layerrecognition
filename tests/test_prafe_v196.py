@@ -101,6 +101,33 @@ def test_common_initialization_and_gradients():
         assert sum(g.abs().sum().item() for g in gs) > 0
 
 
+@pytest.mark.parametrize("execution", ["grouped", "masked-r1"])
+def test_c_no_raw_projection_and_training(execution):
+    from a3_ultrasound.models.prafe_v196_r1 import configure_execution
+    from a3_ultrasound.prafe_v196_loss import supervision
+
+    b, a = smoke_batch()
+    c, slim = (configure_execution(model(arm), execution) for arm in ("C", v.NO_RAW))
+    assert v.NO_RAW not in v.CORE + v.OPTIONAL
+    assert slim.value.weight.shape == (128, 96) and slim.value.in_features == 96
+    assert sum(p.numel() for p in slim.parameters()) == 442225
+    for key, tensor in c.state_dict().items():
+        same(slim.state_dict()[key], tensor[:, v.N:] if key == "value.weight" else tensor)
+    with torch.no_grad():
+        c.gate.weight.fill_(.01)
+        slim.gate.weight.copy_(c.gate.weight)
+    out = slim.read(b, a)
+    assert not out.raw_term.any()
+    torch.testing.assert_close(out.logits, c.interventions(c.read(b, a))["no_raw"])
+    same(out.logits, slim.interventions(out)["no_raw"])
+    same(out.logits, slim(replace(b, y=None, label_mask=None), a))
+    loss = supervision(out.logits, b, out.available, v.NO_RAW)
+    same(loss.factor, supervision(out.logits, b, out.available, "C").factor)
+    loss.loss().backward()
+    for layer in (slim.gate, slim.score, slim.value, slim.local, slim.head.network[0]):
+        assert torch.isfinite(layer.weight.grad).all() and layer.weight.grad.norm() > 0
+
+
 def test_nonzero_gate_route_detach_symmetry_and_subsets():
     m = torch.arange(1., 289.).view(1, 3, 96).requires_grad_()
     c, s = model("C"), model("S")

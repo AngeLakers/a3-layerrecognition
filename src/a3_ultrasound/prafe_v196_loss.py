@@ -6,7 +6,7 @@ import torch
 from torch import Tensor
 from torch.nn import functional as F
 
-from .models.prafe_v196 import CORE, OPTIONAL
+from .models.prafe_v196 import CORE, NO_RAW, OPTIONAL
 
 
 @dataclass(frozen=True)
@@ -49,7 +49,7 @@ def class_multipliers(masses):
 
 
 def supervision(logits, batch, available, arm, factors=None) -> Terms:
-    if arm not in CORE + OPTIONAL:
+    if arm not in (*CORE, *OPTIONAL, NO_RAW):
         raise ValueError("Unknown arm")
     real = batch.interface_mask
     if (available.dtype != torch.bool or available.shape != real.shape or logits.shape != real.shape
