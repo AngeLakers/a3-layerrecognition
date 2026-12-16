@@ -94,6 +94,8 @@ class ConditionalReader(nn.Module):
             self.gate = nn.Linear(D, LOCAL_CHANNELS, bias=False)
             nn.init.zeros_(self.gate.weight)
 
+    _anchors = staticmethod(validate_anchors)
+
     def gains(self, mean: Tensor, source: Tensor) -> Tensor:
         if self.gate is None:
             return mean.new_ones((*mean.shape[:2], LOCAL_CHANNELS))
@@ -102,7 +104,7 @@ class ConditionalReader(nn.Module):
 
     def read(self, batch: InterfaceBatch, anchors: Tensor) -> Readout:
         active = batch.interface_mask
-        anchor = validate_anchors(batch, anchors)
+        anchor = self._anchors(batch, anchors)
         if not torch.equal(active, torch.arange(active.size(1), device=active.device)
                            < active.sum(1, keepdim=True)):
             raise ValueError("Expected consecutive real interfaces")
