@@ -5,6 +5,7 @@ Inputs must come from the validated masked backbone with nonempty time prefixes.
 """
 import ctypes as ct
 from functools import lru_cache
+from contextlib import contextmanager
 
 import torch
 
@@ -107,6 +108,37 @@ def _kernels(index):
         return tuple(module[k] for k in names)
 
 
+@lru_cache(None)
+def _driver():
+    from torch.cuda._utils import _get_gpu_runtime_library
+    return _get_gpu_runtime_library()
+
+
+def _current_context():
+    from torch.cuda._utils import _check_cuda
+    handle = ct.c_void_p()
+    _check_cuda(_driver().cuCtxGetCurrent(ct.byref(handle)))
+    return handle.value
+
+
+@contextmanager
+def _backward_context(handle):
+    # Autograd may dispatch the first backward on a thread with no driver
+    # context. Use the forward context for the launches and restore the
+    # worker's previous context even if a kernel launch fails.
+    from torch.cuda._utils import _check_cuda
+    if _current_context() == handle:
+        yield
+        return
+    driver = _driver()
+    _check_cuda(driver.cuCtxPushCurrent_v2(ct.c_void_p(handle)))
+    try:
+        yield
+    finally:
+        previous = ct.c_void_p()
+        _check_cuda(driver.cuCtxPopCurrent_v2(ct.byref(previous)))
+
+
 def _launch(fn, n, *args):
     fn(grid=(n, 1, 1), block=(256, 1, 1), args=list(args))
 
@@ -126,6 +158,9 @@ class _MaskedGN(torch.autograd.Function):
         with torch.cuda.device(x.device):
             fwd, _, _ = _kernels(x.device.index)
             _launch(fwd, n * 8, x, weight, bias, valid, y, z, inv, t, c // 8, float(eps))
+            ctx.driver_context = _current_context()
+            if ctx.driver_context is None:
+                raise RuntimeError("No CUDA context for masked normalization")
         ctx.save_for_backward(z, inv, weight, valid)
         return y
 
@@ -137,7 +172,7 @@ class _MaskedGN(torch.autograd.Function):
         n, c, t = z.shape
         dx = torch.empty_like(z)
         dw, db = z.new_empty((n, c)), z.new_empty((n, c))
-        with torch.cuda.device(z.device):
+        with torch.cuda.device(z.device), _backward_context(ctx.driver_context):
             _, gx, gw = _kernels(z.device.index)
             _launch(gx, n * 8, dy, z, inv, weight, valid, dx, t, c // 8)
             _launch(gw, n * c, dy, z, valid, dw, db, t, c)
