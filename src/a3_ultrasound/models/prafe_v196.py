@@ -117,7 +117,12 @@ class ConditionalReader(nn.Module):
         window, live = aligned_windows(batch, anchor)
         complete = live.all(-1) & active
         x = window.masked_fill(~complete[..., None], 0)
-        conv = self.local(x.reshape(-1, 1, N))
+        flat = x.reshape(-1, 1, N)
+        conv = self.local(flat)
+        source = upstream_mask(complete)
+        reference = None
+        if getattr(self, "adaptive", None) is not None:
+            conv, reference = self.adaptive(flat, conv, source)
         u = conv.transpose(1, 2).reshape(*active.shape, -1, LOCAL_CHANNELS)
         z = signed_segments(u)
         mean = z.mean(-2).flatten(-2)
@@ -134,8 +139,7 @@ class ConditionalReader(nn.Module):
         by_segment = score.unflatten(-1, (NUM_SEGMENTS, 43))
         attention = (0.5 / 43 + 0.5 * by_segment.softmax(-1)).masked_fill(~complete[..., None, None], 0)
         pooled = mean if self.encoder is None else (attention[..., None] * z).sum(-2).flatten(-2)
-        source = upstream_mask(complete)
-        gain = self.gains(mean, source)
+        gain = self.gains(mean if reference is None else reference, source)
         value_term = F.linear(modulate(pooled, gain), self.value.weight[:, -D:])
         if self.arm == NO_RAW:
             raw_term = torch.zeros_like(value_term)  # diagnostic slot only
