@@ -1,9 +1,10 @@
 {
-  "architecture_version": "a3-v1.9.5",
-  "package_version": "1.9.5",
-  "protocol_version": "v195-engineering-1",
+  "architecture_version": "a3-v1.9.6-r5",
+  "package_version": "1.9.6",
+  "protocol_version": "v1.9.6-r5",
   "labels": "R1",
-  "base_commit": "22ea017c4b799b19d7fbaa667db410d6cc04d693",
-  "status": "cpu_prototype_validated",
-  "formal_training_permitted": false
+  "base_commit": "2bc29b81e673665af859c97a0fbc6d1d6313a5fd",
+  "status": "synthetic_validation",
+  "formal_training_permitted": false,
+  "model_id": "cnr-nf16-d64-q32-a32-l16-h32-v1"
 }
