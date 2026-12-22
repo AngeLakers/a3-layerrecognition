@@ -1,0 +1,223 @@
+{
+  "version": "v1.9.7-last",
+  "run_authorized": false,
+  "seed": 23,
+  "batch": 16,
+  "epochs": 30,
+  "ema_decay": 0.999,
+  "dropout": 0.0,
+  "mode": "where",
+  "early_stopping": {
+    "monitor": "ema",
+    "start": 8,
+    "patience": 5,
+    "require_qualified_before_patience": true,
+    "min_delta": 0.002,
+    "max_normal_fpr": 0.02,
+    "weights": [
+      0.5,
+      0.5
+    ]
+  },
+  "aux": {
+    "weight": 0.05,
+    "margin": 0.1,
+    "memory": 256
+  },
+  "shift": {
+    "probability": 0.25,
+    "max_points": 1
+  },
+  "groups": {
+    "G1": {
+      "fit6": [
+        "TCL3-2",
+        "TCL3-3",
+        "TCL3-4",
+        "TCL4-2",
+        "TCL4-3",
+        "TCL4-4"
+      ],
+      "fit4": [
+        "TCL3-2",
+        "TCL3-4",
+        "TCL4-2",
+        "TCL4-4"
+      ],
+      "cal": [
+        "TCL3-3",
+        "TCL4-3"
+      ],
+      "score": [
+        "TCL3-1",
+        "TCL4-1"
+      ],
+      "region_sha256": "7582e9b37d6d2208291fc469e0382f4c4baa1d2c114e8ecad18e60385221200e"
+    },
+    "G2": {
+      "fit6": [
+        "TCL3-1",
+        "TCL3-3",
+        "TCL3-4",
+        "TCL4-1",
+        "TCL4-3",
+        "TCL4-4"
+      ],
+      "fit4": [
+        "TCL3-1",
+        "TCL3-4",
+        "TCL4-1",
+        "TCL4-3"
+      ],
+      "cal": [
+        "TCL3-3",
+        "TCL4-4"
+      ],
+      "score": [
+        "TCL3-2",
+        "TCL4-2"
+      ],
+      "region_sha256": "51e134b08e4b1e38879e5a5bad493bc92c856933072d4bf5c161645f044c54cd"
+    },
+    "G3": {
+      "fit6": [
+        "TCL3-1",
+        "TCL3-2",
+        "TCL3-4",
+        "TCL4-1",
+        "TCL4-2",
+        "TCL4-4"
+      ],
+      "fit4": [
+        "TCL3-1",
+        "TCL3-2",
+        "TCL4-1",
+        "TCL4-2"
+      ],
+      "cal": [
+        "TCL3-4",
+        "TCL4-4"
+      ],
+      "score": [
+        "TCL3-3",
+        "TCL4-3"
+      ],
+      "region_sha256": "9b7e8f9e852f867924a3c61205ee6ea26ef39537e7472d4950652b3b803595e9"
+    },
+    "G4": {
+      "fit6": [
+        "TCL3-1",
+        "TCL3-2",
+        "TCL3-3",
+        "TCL4-1",
+        "TCL4-2",
+        "TCL4-3"
+      ],
+      "fit4": [
+        "TCL3-1",
+        "TCL3-3",
+        "TCL4-1",
+        "TCL4-2"
+      ],
+      "cal": [
+        "TCL3-2",
+        "TCL4-3"
+      ],
+      "score": [
+        "TCL3-4",
+        "TCL4-4"
+      ],
+      "region_sha256": "facfb134a31fb4f5919924d90dfc4ff56d068b8149a1e706343e24d2e086044c"
+    },
+    "G5": {
+      "fit6": [
+        "TCL3-1",
+        "TCL3-3",
+        "TCL3-6",
+        "TCL4-1",
+        "TCL4-3",
+        "TCL4-4"
+      ],
+      "fit4": [
+        "TCL3-1",
+        "TCL3-3",
+        "TCL4-1",
+        "TCL4-3"
+      ],
+      "cal": [
+        "TCL3-6",
+        "TCL4-4"
+      ],
+      "score": [
+        "TCL3-5"
+      ],
+      "region_sha256": "5f05710ed96e2d39ff50984fee51e394c0319020a885f93c70d129005f4de0bd"
+    },
+    "G6": {
+      "fit6": [
+        "TCL3-2",
+        "TCL3-4",
+        "TCL3-5",
+        "TCL4-1",
+        "TCL4-2",
+        "TCL4-4"
+      ],
+      "fit4": [
+        "TCL3-2",
+        "TCL3-4",
+        "TCL4-1",
+        "TCL4-2"
+      ],
+      "cal": [
+        "TCL3-5",
+        "TCL4-4"
+      ],
+      "score": [
+        "TCL3-6"
+      ],
+      "region_sha256": "bae1b846c811c2a4d093eea53b578487cc780becddacea966f8b3809b0c4acb4"
+    }
+  },
+  "arms": {
+    "I_CNR": {
+      "backbone": "inceptiontime",
+      "mechanism": "cnr",
+      "variant": "base"
+    },
+    "I_NOGAIN": {
+      "backbone": "inceptiontime",
+      "mechanism": "no_gain",
+      "variant": "base"
+    },
+    "R_CNR": {
+      "backbone": "resnet1d",
+      "mechanism": "cnr",
+      "variant": "base"
+    },
+    "R_NOGAIN": {
+      "backbone": "resnet1d",
+      "mechanism": "no_gain",
+      "variant": "base"
+    },
+    "T_CNR": {
+      "backbone": "tcn",
+      "mechanism": "cnr",
+      "variant": "base"
+    },
+    "T_NOGAIN": {
+      "backbone": "tcn",
+      "mechanism": "no_gain",
+      "variant": "base"
+    },
+    "I_AUX": {
+      "backbone": "inceptiontime",
+      "mechanism": "cnr",
+      "variant": "aux"
+    },
+    "I_SHIFT": {
+      "backbone": "inceptiontime",
+      "mechanism": "cnr",
+      "variant": "shift"
+    }
+  }
+}

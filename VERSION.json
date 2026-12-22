@@ -1,10 +1,9 @@
 {
-  "architecture_version": "a3-v1.9.6-r5",
-  "package_version": "1.9.6",
-  "protocol_version": "v1.9.6-r5",
+  "architecture_version": "a3-v1.9.7",
+  "package_version": "1.9.7",
+  "protocol_version": "v1.9.7-last",
   "labels": "R1",
-  "base_commit": "2bc29b81e673665af859c97a0fbc6d1d6313a5fd",
-  "status": "synthetic_validation",
-  "formal_training_permitted": false,
-  "model_id": "cnr-nf16-d64-q32-a32-l16-h32-v1"
+  "base_commit": "7eeb10ebc134cf6f36a526e79ab3c677ec14259f",
+  "status": "development_experiment",
+  "formal_training_permitted": false
 }
