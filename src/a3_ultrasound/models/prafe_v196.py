@@ -118,7 +118,7 @@ class ConditionalReader(nn.Module):
         complete = live.all(-1) & active
         x = window.masked_fill(~complete[..., None], 0)
         flat = x.reshape(-1, 1, N)
-        conv = self.local(flat)
+        base = conv = self.local(flat)
         source = upstream_mask(complete)
         reference = None
         if getattr(self, "adaptive", None) is not None:
@@ -138,7 +138,15 @@ class ConditionalReader(nn.Module):
             available = active
         by_segment = score.unflatten(-1, (NUM_SEGMENTS, 43))
         attention = (0.5 / 43 + 0.5 * by_segment.softmax(-1)).masked_fill(~complete[..., None, None], 0)
-        pooled = mean if self.encoder is None else (attention[..., None] * z).sum(-2).flatten(-2)
+        local_values = getattr(self, "local_values", None)
+        if local_values == "G-Key" and reference is not None:
+            base_values = signed_segments(base.transpose(1, 2).reshape_as(u))
+            pooled = (attention[..., None] * base_values).sum(-2).flatten(-2)
+        else:
+            pooled = mean if self.encoder is None else (attention[..., None] * z).sum(-2).flatten(-2)
+            if local_values == "G-P" and reference is not None:
+                # Replace the uniform half with base values, retaining both gradients.
+                pooled = pooled + (0.5 * (reference - mean)).masked_fill(~complete[..., None], 0)
         gain = self.gains(mean if reference is None else reference, source)
         value_term = F.linear(modulate(pooled, gain), self.value.weight[:, -D:])
         if self.arm == NO_RAW:
